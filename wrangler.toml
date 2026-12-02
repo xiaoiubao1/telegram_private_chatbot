@@ -5,3 +5,7 @@ compatibility_date = "2024-11-30"
 [[kv_namespaces]]
 binding = "TOPIC_MAP"
 id = "e0e220d4fbda4736b4c43b48e62c5db9"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
