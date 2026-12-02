@@ -518,27 +518,33 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 async function sendPrivateAdminHelp(chatId, env) {
-    const text = [
-        "🤖 小鹿包机器人私聊管理面板", "",
-        "请使用以下指令（将 UID 替换为目标用户的 Telegram 数字 ID）：",
-        "/info UID - 查看用户信息",
-        "/verifyreset UID - 清除验证状态，下次发消息需重新验证",
-        "/trust UID - 设置永久信任",
-        "/ban UID - 封禁用户",
-        "/unban UID - 解封用户",
-        "/cleanup - 全局清理已删除的话题",
-        "/admin - 显示本帮助", "",
-        "安全提示：仅配置在 ADMIN_IDS 中的管理员可以使用这些指令。"
-    ].join(String.fromCharCode(10));
-    return await tgCall(env, "sendMessage", { chat_id: chatId, text });
+    const text = "🤖 小鹿包机器人管理面板\\n\\n请选择要执行的管理操作：";
+    const reply_markup = {
+        inline_keyboard: [
+            [{ text: "👤 查询用户", callback_data: "adm:info" }, { text: "🔄 重置验证", callback_data: "adm:verifyreset" }],
+            [{ text: "🌟 永久信任", callback_data: "adm:trust" }, { text: "🚫 封禁用户", callback_data: "adm:ban" }],
+            [{ text: "✅ 解除封禁", callback_data: "adm:unban" }],
+            [{ text: "🧹 全局清理", callback_data: "adm:cleanup" }, { text: "🔄 刷新菜单", callback_data: "adm:menu" }]
+        ]
+    };
+    return await tgCall(env, "sendMessage", { chat_id: chatId, text, reply_markup });
 }
 
 async function handlePrivateAdminCommand(msg, env, ctx) {
     const chatId = msg.chat.id;
     const text = (msg.text || "").trim();
     const parts = text.split(/\\s+/);
-    const command = (parts[0] || "").split("@")[0].toLowerCase();
-    const targetText = parts[1] || "";
+    let command = (parts[0] || "").split("@")[0].toLowerCase();
+    let targetText = parts[1] || "";
+
+    // 按钮操作后，管理员只需发送目标用户 UID
+    if (!text.startsWith("/")) {
+        const pendingAction = await env.TOPIC_MAP.get(`admin_action:${msg.from.id}`);
+        if (!pendingAction) return false;
+        command = pendingAction;
+        targetText = text.trim();
+        await env.TOPIC_MAP.delete(`admin_action:${msg.from.id}`);
+    }
 
     if (command === "/admin" || command === "/start") {
         await sendPrivateAdminHelp(chatId, env);
@@ -1352,7 +1358,53 @@ async function handleWebVerification(request, env, ctx) {
 
 async function handleCallbackQuery(query, env, ctx) {
     try {
-        const data = query.data;
+        const data = query.data || "";
+
+        // 私聊管理员可视化菜单回调：每次点击都重新校验管理员身份
+        if (data.startsWith("adm:")) {
+            const adminId = query.from?.id;
+            const privateChat = query.message?.chat?.type === "private";
+            if (!adminId || !privateChat || !(await isAdminUser(env, adminId))) {
+                await tgCall(env, "answerCallbackQuery", {
+                    callback_query_id: query.id,
+                    text: "⛔ 无权使用此管理菜单",
+                    show_alert: true
+                });
+                return;
+            }
+
+            const action = data.slice(4);
+            await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
+            if (action === "menu") {
+                await sendPrivateAdminHelp(query.message.chat.id, env);
+                return;
+            }
+            if (action === "cleanup") {
+                await tgCall(env, "sendMessage", {
+                    chat_id: query.message.chat.id,
+                    text: "🧹 已启动全局清理，清理报告会发送到管理群。"
+                });
+                ctx.waitUntil(handleCleanupCommand(undefined, env));
+                return;
+            }
+
+            const allowedActions = new Set(["info", "verifyreset", "trust", "ban", "unban"]);
+            if (!allowedActions.has(action)) return;
+            await env.TOPIC_MAP.put(`admin_action:${adminId}`, action, { expirationTtl: 300 });
+            const prompts = {
+                info: "👤 请发送要查询的用户 Telegram UID。",
+                verifyreset: "🔄 请发送要重置验证的用户 Telegram UID。",
+                trust: "🌟 请发送要设为永久信任的用户 Telegram UID。",
+                ban: "🚫 请发送要封禁的用户 Telegram UID。",
+                unban: "✅ 请发送要解除封禁的用户 Telegram UID。"
+            };
+            await tgCall(env, "sendMessage", {
+                chat_id: query.message.chat.id,
+                text: prompts[action] + "\\n\\n操作将在 5 分钟后自动取消。"
+            });
+            return;
+        }
+
         if (!data.startsWith("verify:")) return;
 
         const parts = data.split(":");
