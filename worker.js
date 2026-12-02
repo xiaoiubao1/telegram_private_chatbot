@@ -515,7 +515,7 @@ export default {
 async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:["simple","image","complex"].includes(s?.verifyMode)?s.verifyMode:"complex"};}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
-async function showAdminSettings(chatId,env){
+async function showAdminSettings(chatId,env,messageId=null){
  const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
  const v=s.verifyMode==="simple"?"简单":s.verifyMode==="image"?"图片识别":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
  const rows=[
@@ -531,7 +531,13 @@ async function showAdminSettings(chatId,env){
  [{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
  [{text:"返回主菜单",callback_data:"adm:menu"}]
  ];
- return await tgCall(env,"sendMessage",{chat_id:chatId,text:"⚙️ 过滤与验证设置\\n\\n请选择要调整的项目：",reply_markup:{inline_keyboard:rows}});
+ const payload={chat_id:chatId,text:"⚙️ 过滤与验证设置\\n\\n请选择要调整的项目：",reply_markup:{inline_keyboard:rows}};
+ if(messageId){
+  const edited=await tgCall(env,"editMessageText",{...payload,message_id:messageId});
+  if(edited.ok || edited.description==="Bad Request: message is not modified") return edited;
+  Logger.warn("admin_settings_edit_failed_fallback_send",{chatId,messageId,description:edited.description});
+ }
+ return await tgCall(env,"sendMessage",payload);
 }
 
 async function showKeywordMenu(chatId,env){
@@ -1548,14 +1554,14 @@ async function handleCallbackQuery(query, env, ctx) {
 
             const action=data.slice(4);
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
-            if(action==="settings"){await showAdminSettings(query.message.chat.id,env);return;}
-            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","image","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
+            if(action==="settings"){await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
+            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","image","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
             if(action==="keywords"){await showKeywordMenu(query.message.chat.id,env);return;}
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
             if(action==="logs"){const p=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:20}),a=[];for(const x of p.keys.reverse()){const l=await safeGetJSON(env,x.name,null);if(l)a.push((l.at||"")+" | "+(l.action||"")+" | UID "+(l.userId||"-"));}await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"📜 管理员日志\n\n最近 "+a.length+" 条记录：\n"+(a.join("\n")||"暂无日志"),reply_markup:{inline_keyboard:[[{text:"🔄 刷新日志",callback_data:"adm:logs"}],[{text:"📊 返回运行统计",callback_data:"adm:stats"},{text:"🏠 主菜单",callback_data:"adm:menu"}]]}});return;}
-            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const s=await getAdminSettings(env);s.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
-            if(action==="keyword_toggle"||action==="action_toggle"){const s=await getAdminSettings(env);if(action==="keyword_toggle")s.keywordEnabled=!s.keywordEnabled;else s.violationAction=s.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,action,{adminId,settings:s});await showAdminSettings(query.message.chat.id,env);return;}
+            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const s=await getAdminSettings(env);s.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
+            if(action==="keyword_toggle"||action==="action_toggle"){const s=await getAdminSettings(env);if(action==="keyword_toggle")s.keywordEnabled=!s.keywordEnabled;else s.violationAction=s.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,action,{adminId,settings:s});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
             if(action==="keyword_add"||action==="keyword_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:action==="keyword_add"?"请发送要添加的关键词。":"请发送要删除的关键词。"});return;}
             if(action==="domain_add"||action==="domain_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"请发送域名，例如 example.com（不要带协议）。"});return;}
             if (action === "menu") {
