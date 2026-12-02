@@ -389,6 +389,14 @@ export default {
         return new Response("Error: SUPERGROUP_ID must start with -100");
     }
 
+    const requestUrl = new URL(request.url);
+    normalizedEnv.PUBLIC_BASE_URL = requestUrl.origin;
+    if (request.method === "GET" && requestUrl.pathname === "/verify") {
+        return await renderVerificationPage(requestUrl.searchParams.get("t"), normalizedEnv);
+    }
+    if (request.method === "POST" && requestUrl.pathname === "/verify/submit") {
+        return await handleWebVerification(request, normalizedEnv, ctx);
+    }
     if (request.method !== "POST") return new Response("OK");
 
     // 验证 Content-Type
@@ -487,7 +495,7 @@ async function handlePrivateMessage(msg, env, ctx) {
   if (!verified) {
     const isStart = msg.text && msg.text.trim() === "/start";
     const pendingMsgId = isStart ? null : msg.message_id;
-    await sendVerificationChallenge(userId, env, pendingMsgId);
+    await sendVerificationChallenge(userId, env, pendingMsgId, msg.from);
     return;
   }
 
@@ -498,7 +506,7 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
     // 并发兜底：如果已被标记为需要重新验证，直接发起验证并暂停转发/建话题
     const needsVerify = await env.TOPIC_MAP.get(`needs_verify:${userId}`);
     if (needsVerify) {
-        await sendVerificationChallenge(userId, env, msg.message_id || null);
+        await sendVerificationChallenge(userId, env, msg.message_id || null, msg.from);
         return;
     }
 
@@ -809,101 +817,153 @@ async function handleAdminReply(msg, env, ctx) {
 
 // ---------------- 验证模块 (纯本地) ----------------
 
-async function sendVerificationChallenge(userId, env, pendingMsgId) {
-    // 【修复 #1】检查是否已有进行中的验证
-    const existingChallenge = await env.TOPIC_MAP.get(`user_challenge:${userId}`);
-    if (existingChallenge) {
-        // 有正在进行的验证：仅将新消息加入待发送队列，避免重复下发题目/触发验证限速
-        const chalKey = `chal:${existingChallenge}`;
-        const state = await safeGetJSON(env, chalKey, null);
-
-        // KV 可能存在不一致/过期：自愈清理后重新下发
-        if (!state || state.userId !== userId) {
-            await env.TOPIC_MAP.delete(`user_challenge:${userId}`);
-        } else {
+async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser = null) {
+    const existing = await env.TOPIC_MAP.get(`user_challenge:${userId}`);
+    if (existing) {
+        const state = await safeGetJSON(env, `webchal:${existing}`, null);
+        if (state && String(state.userId) === String(userId)) {
             if (pendingMsgId) {
-                let pendingIds = [];
-                if (Array.isArray(state.pending_ids)) {
-                    pendingIds = state.pending_ids.slice();
-                } else if (state.pending) {
-                    pendingIds = [state.pending];
-                }
-
-                if (!pendingIds.includes(pendingMsgId)) {
-                    pendingIds.push(pendingMsgId);
-                    if (pendingIds.length > CONFIG.PENDING_MAX_MESSAGES) {
-                        pendingIds = pendingIds.slice(pendingIds.length - CONFIG.PENDING_MAX_MESSAGES);
-                    }
-                    state.pending_ids = pendingIds;
-                    delete state.pending;
-                    await env.TOPIC_MAP.put(chalKey, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
-                }
+                const ids = Array.isArray(state.pending_ids) ? state.pending_ids.slice() : [];
+                if (!ids.includes(pendingMsgId)) ids.push(pendingMsgId);
+                state.pending_ids = ids.slice(-CONFIG.PENDING_MAX_MESSAGES);
             }
-            Logger.debug('verification_duplicate_skipped', { userId, verifyId: existingChallenge, hasPending: !!pendingMsgId });
+            if (telegramUser) state.telegramUser = telegramUser;
+            await env.TOPIC_MAP.put(`webchal:${existing}`, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
             return;
         }
+        await env.TOPIC_MAP.delete(`user_challenge:${userId}`);
     }
 
-    // 验证请求速率限制：仅在需要创建新挑战时检查
-    const verifyLimit = await checkRateLimit(userId, env, 'verify', CONFIG.RATE_LIMIT_VERIFY, 300);
-    if (!verifyLimit.allowed) {
-        await tgCall(env, "sendMessage", {
-            chat_id: userId,
-            text: "⚠️ 验证请求过于频繁，请5分钟后再试。"
-        });
+    const limit = await checkRateLimit(userId, env, 'verify', CONFIG.RATE_LIMIT_VERIFY, 300);
+    if (!limit.allowed) {
+        await tgCall(env, "sendMessage", { chat_id: userId, text: "⚠️ 验证请求过于频繁，请5分钟后再试。" });
         return;
     }
 
-    // 【修复 #9】使用加密安全的随机数
     const q = LOCAL_QUESTIONS[secureRandomInt(0, LOCAL_QUESTIONS.length)];
-    const challenge = {
-        question: q.question,
-        correct: q.correct_answer,
-        options: shuffleArray([...q.incorrect_answers, q.correct_answer])
-    };
-
-    // 【修复 #9】使用加密安全的ID生成
-    const verifyId = secureRandomId(CONFIG.VERIFY_ID_LENGTH);
-
-    // 【修复 #6】使用答案索引而非文本，避免截断问题
-    const answerIndex = challenge.options.indexOf(challenge.correct);
-
+    const options = shuffleArray([...q.incorrect_answers, q.correct_answer]);
+    const token = secureRandomId(32);
     const state = {
-        answerIndex: answerIndex,      // 存储索引
-        options: challenge.options,     // 存储完整选项列表
+        userId, question: q.question, options,
+        answerIndex: options.indexOf(q.correct_answer),
         pending_ids: pendingMsgId ? [pendingMsgId] : [],
-        userId: userId                  // 添加用户ID验证
+        telegramUser: telegramUser || null, attempts: 0,
+        createdAt: new Date().toISOString()
     };
+    await env.TOPIC_MAP.put(`webchal:${token}`, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
+    await env.TOPIC_MAP.put(`user_challenge:${userId}`, token, { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
 
-    await env.TOPIC_MAP.put(`chal:${verifyId}`, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
-
-    // 【修复 #1】标记用户正在验证中
-    await env.TOPIC_MAP.put(`user_challenge:${userId}`, verifyId, { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
-
-    Logger.info('verification_sent', {
-        userId,
-        verifyId,
-        question: q.question,
-        pendingCount: state.pending_ids.length
-    });
-
-    // 【修复 #6】按钮使用索引而非文本
-    const buttons = challenge.options.map((opt, idx) => ({
-        text: opt,
-        callback_data: `verify:${verifyId}:${idx}`  // 使用索引
-    }));
-
-    const keyboard = [];
-    for (let i = 0; i < buttons.length; i += CONFIG.BUTTON_COLUMNS) {
-        keyboard.push(buttons.slice(i, i + CONFIG.BUTTON_COLUMNS));
-    }
-
+    const verifyUrl = `${env.PUBLIC_BASE_URL}/verify?t=${encodeURIComponent(token)}`;
     await tgCall(env, "sendMessage", {
         chat_id: userId,
-        text: `🛡️ **人机验证**\n\n${challenge.question}\n\n请点击下方按钮回答 (回答正确后将自动发送您刚才的消息)。`,
-        parse_mode: "Markdown",
-        reply_markup: { inline_keyboard: keyboard }
+        text: "🛡️ 请打开下方网页完成安全验证。验证通过后即可继续发送消息。\n\n验证页面会收集访问 IP、浏览器信息及大致网络地区，用于反垃圾和安全审计，仅管理员可查看。",
+        reply_markup: { inline_keyboard: [[{ text: "🌐 打开网页验证", url: verifyUrl }]] }
     });
+    Logger.info('web_verification_sent', { userId, pendingCount: state.pending_ids.length });
+}
+
+function htmlEscape(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+}
+
+async function renderVerificationPage(token, env) {
+    if (!token || !/^[a-z0-9]{32}$/.test(token)) {
+        return new Response("验证链接无效或已过期，请返回 Telegram 重新发送消息。", { status: 400, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+    const state = await safeGetJSON(env, `webchal:${token}`, null);
+    if (!state) {
+        return new Response("验证链接已过期，请返回 Telegram 重新发送消息。", { status: 410, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+    const options = state.options.map((v, i) => `<button type="button" class="choice" data-index="${i}">${htmlEscape(v)}</button>`).join("");
+    const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>安全验证</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#f3f6fb;color:#172033;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:20px}.card{width:min(100%,440px);background:#fff;border:1px solid #e4e9f1;border-radius:20px;padding:28px;box-shadow:0 12px 36px #1d355710}h1{font-size:23px;margin:0 0 8px}.sub{color:#667085;font-size:14px;line-height:1.6;margin:0 0 22px}.question{font-size:18px;font-weight:650;margin:18px 0}.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}.choice{border:1px solid #d8deea;background:#fff;border-radius:12px;padding:14px 10px;font-size:15px;cursor:pointer;color:#172033}.choice:hover{border-color:#3478f6;background:#f5f8ff}.choice:disabled{opacity:.6;cursor:wait}.notice{font-size:12px;line-height:1.6;color:#667085;background:#f7f8fa;padding:12px;border-radius:10px;margin-top:20px}#status{margin-top:16px;font-size:14px;min-height:22px;color:#475467}</style></head><body><main class="card"><h1>🛡️ 人机安全验证</h1><p class="sub">请回答下面的问题，以确认你是真实用户。</p><div class="question">${htmlEscape(state.question)}</div><div class="choices">${options}</div><div id="status" role="status"></div><div class="notice">隐私说明：提交验证时，系统会记录公网 IP、浏览器标识、浏览器语言，以及 Cloudflare 提供的国家/城市和网络 ASN 信息，并关联本次 Telegram 用户 ID。信息仅用于反垃圾、安全审计和滥用处理，仅机器人管理员可查看。不会请求 GPS 或读取设备文件。</div></main>
+<script>const token=${JSON.stringify(token)};const statusEl=document.getElementById('status');document.querySelectorAll('.choice').forEach(button=>button.addEventListener('click',async()=>{document.querySelectorAll('.choice').forEach(b=>b.disabled=true);statusEl.textContent='正在验证…';try{const response=await fetch('/verify/submit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token,answer:Number(button.dataset.index)})});const result=await response.json();if(response.ok&&result.ok){document.querySelector('.card').innerHTML='<h1>✅ 验证成功</h1><p class="sub">你现在可以返回 Telegram 继续聊天了。</p>';return;}statusEl.textContent=result.error||'验证失败，请重试。';}catch(e){statusEl.textContent='网络异常，请稍后重试。';}document.querySelectorAll('.choice').forEach(b=>b.disabled=false);}));</script></body></html>`;
+    return new Response(page, { headers: {
+        "content-type": "text/html; charset=utf-8", "cache-control": "no-store, max-age=0",
+        "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    }});
+}
+
+async function handleWebVerification(request, env, ctx) {
+    const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+    let body;
+    try { body = await request.json(); } catch {
+        return new Response(JSON.stringify({ ok: false, error: "请求格式错误" }), { status: 400, headers });
+    }
+    const token = String(body?.token || "");
+    const answer = Number(body?.answer);
+    if (!/^[a-z0-9]{32}$/.test(token) || !Number.isInteger(answer)) {
+        return new Response(JSON.stringify({ ok: false, error: "验证请求无效" }), { status: 400, headers });
+    }
+    if (await env.TOPIC_MAP.get(`webused:${token}`)) {
+        return new Response(JSON.stringify({ ok: false, error: "此验证已使用，请返回 Telegram 重新开始" }), { status: 409, headers });
+    }
+    const state = await safeGetJSON(env, `webchal:${token}`, null);
+    if (!state || !Array.isArray(state.options) || state.userId == null) {
+        return new Response(JSON.stringify({ ok: false, error: "验证已过期，请返回 Telegram 重新发送消息" }), { status: 410, headers });
+    }
+    if (answer < 0 || answer >= state.options.length) {
+        return new Response(JSON.stringify({ ok: false, error: "选项无效" }), { status: 400, headers });
+    }
+    if (answer !== state.answerIndex) {
+        state.attempts = (state.attempts || 0) + 1;
+        if (state.attempts >= 3) {
+            await env.TOPIC_MAP.delete(`webchal:${token}`);
+            await env.TOPIC_MAP.delete(`user_challenge:${state.userId}`);
+            return new Response(JSON.stringify({ ok: false, error: "答错次数过多，请回到 Telegram 重新发起验证" }), { status: 403, headers });
+        }
+        await env.TOPIC_MAP.put(`webchal:${token}`, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
+        return new Response(JSON.stringify({ ok: false, error: `答案不正确，还可尝试 ${3 - state.attempts} 次` }), { status: 403, headers });
+    }
+
+    await env.TOPIC_MAP.put(`webused:${token}`, "1", { expirationTtl: 600 });
+    const cf = request.cf || {};
+    const audit = {
+        ip: request.headers.get("CF-Connecting-IP") || "不可用",
+        country: cf.country || "未知", region: cf.region || "未知", city: cf.city || "未知",
+        timezone: cf.timezone || "未知", asn: cf.asn || "未知", asOrganization: cf.asOrganization || "未知",
+        colo: cf.colo || "未知", userAgent: request.headers.get("User-Agent") || "不可用",
+        language: request.headers.get("Accept-Language") || "不可用", verifiedAt: new Date().toISOString()
+    };
+    const userId = state.userId;
+    await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+    await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
+    await env.TOPIC_MAP.delete(`webchal:${token}`);
+    await env.TOPIC_MAP.delete(`user_challenge:${userId}`);
+    await env.TOPIC_MAP.put(`verify_audit:${userId}`, JSON.stringify(audit), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+
+    const tg = state.telegramUser || {};
+    const tgName = [tg.first_name, tg.last_name].filter(Boolean).join(" ") || "未知";
+    const report = [
+        "🛡️ <b>网页验证通过</b>", `Telegram UID: <code>${htmlEscape(userId)}</code>`,
+        `昵称: ${htmlEscape(tgName)}`, `用户名: ${tg.username ? "@" + htmlEscape(tg.username) : "无"}`,
+        `IP: <code>${htmlEscape(audit.ip)}</code>`,
+        `地区: ${htmlEscape(audit.country)} / ${htmlEscape(audit.region)} / ${htmlEscape(audit.city)}`,
+        `网络: ASN ${htmlEscape(audit.asn)} · ${htmlEscape(audit.asOrganization)}`,
+        `时区: ${htmlEscape(audit.timezone)} · Cloudflare 节点: ${htmlEscape(audit.colo)}`,
+        `语言: ${htmlEscape(audit.language)}`, `浏览器/设备: <code>${htmlEscape(audit.userAgent)}</code>`,
+        `时间: ${htmlEscape(audit.verifiedAt)}`
+    ].join("\n");
+    await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, text: report, parse_mode: "HTML", disable_web_page_preview: true });
+    await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
+
+    const pendingIds = Array.isArray(state.pending_ids) ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES) : [];
+    let forwardedCount = 0;
+    for (const pendingId of pendingIds) {
+        if (!pendingId) continue;
+        const key = `forwarded:${userId}:${pendingId}`;
+        if (await env.TOPIC_MAP.get(key)) continue;
+        const fakeMsg = { message_id: pendingId, chat: { id: userId, type: "private" }, from: state.telegramUser || { id: userId, first_name: "Telegram User" } };
+        await forwardToTopic(fakeMsg, userId, `user:${userId}`, env, ctx);
+        await env.TOPIC_MAP.put(key, "1", { expirationTtl: 3600 });
+        forwardedCount++;
+    }
+    if (forwardedCount) await tgCall(env, "sendMessage", { chat_id: userId, text: `📩 验证期间的 ${forwardedCount} 条消息已转发。` });
+    Logger.info("web_verification_passed", { userId, ip: audit.ip, country: audit.country, city: audit.city, asn: audit.asn });
+    return new Response(JSON.stringify({ ok: true }), { headers });
 }
 
 async function handleCallbackQuery(query, env, ctx) {
