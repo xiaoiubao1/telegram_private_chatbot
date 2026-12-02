@@ -1,3 +1,85 @@
+
+import { DurableObject } from "cloudflare:workers";
+
+// Per-user serialized verification gate and pending-message queue.
+export class UserSessionDO extends DurableObject {
+    async fetch(request) {
+        if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+        let input;
+        try { input = await request.json(); } catch { return Response.json({ ok: false, error: "invalid_json" }, { status: 400 }); }
+        const action = input.action;
+        const result = await this.ctx.storage.transaction(async (txn) => {
+            const state = await txn.get("state") || {
+                initialized: false, verified: false, trusted: false,
+                lastActivity: 0, draining: false, queue: []
+            };
+            const now = Date.now();
+            if (action === "gate") {
+                if (!state.initialized) {
+                    state.initialized = true;
+                    state.trusted = input.verifiedStatus === "trusted";
+                    state.verified = Boolean(input.verifiedStatus);
+                    state.lastActivity = Number(input.lastActivity || 0);
+                }
+                if (state.verified && !state.trusted && state.lastActivity > 0 &&
+                    now - state.lastActivity >= Number(input.inactivitySeconds || 86400) * 1000) {
+                    state.verified = false;
+                    state.lastActivity = 0;
+                }
+                if (state.verified && !state.draining) {
+                    if (!state.trusted) state.lastActivity = now;
+                    await txn.put("state", state);
+                    return { allow: true, verified: true, trusted: state.trusted };
+                }
+                const messageId = Number(input.messageId || 0);
+                if (messageId > 0 && !state.queue.includes(messageId)) {
+                    state.queue.push(messageId);
+                    state.queue = state.queue.slice(-10);
+                }
+                await txn.put("state", state);
+                return { allow: false, challenge: !state.verified, draining: state.draining };
+            }
+            if (action === "complete") {
+                state.initialized = true;
+                state.verified = true;
+                state.trusted = false;
+                state.lastActivity = now;
+                state.draining = true;
+                await txn.put("state", state);
+                return { ok: true };
+            }
+            if (action === "take") {
+                const ids = state.queue.slice();
+                state.queue = [];
+                if (ids.length === 0) state.draining = false;
+                await txn.put("state", state);
+                return { ids, done: ids.length === 0 };
+            }
+            if (action === "reset") {
+                state.initialized = true;
+                state.verified = false;
+                state.trusted = false;
+                state.lastActivity = 0;
+                state.draining = false;
+                state.queue = [];
+                await txn.put("state", state);
+                return { ok: true };
+            }
+            if (action === "trust") {
+                state.initialized = true;
+                state.verified = true;
+                state.trusted = true;
+                state.lastActivity = now;
+                state.draining = false;
+                state.queue = [];
+                await txn.put("state", state);
+                return { ok: true };
+            }
+            return { ok: false, error: "unknown_action" };
+        });
+        return Response.json(result);
+    }
+}
 // Cloudflare Worker：Telegram 双向机器人 v5.3
 
 // --- 配置常量 ---
@@ -410,6 +492,20 @@ async function checkRateLimit(userId, env, action = 'message', limit = 20, windo
     return { allowed: true, remaining: limit - count - 1 };
 }
 
+
+async function userSessionCall(env, userId, payload) {
+    if (!env.USER_SESSIONS) throw new Error("USER_SESSIONS Durable Object binding is missing");
+    const id = env.USER_SESSIONS.idFromName(String(userId));
+    const stub = env.USER_SESSIONS.get(id);
+    const response = await stub.fetch("https://user-session.internal/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    if (!response.ok) throw new Error("UserSessionDO request failed: " + response.status);
+    return await response.json();
+}
+
 export default {
   async fetch(request, env, ctx) {
     // 环境自检
@@ -748,35 +844,28 @@ async function handlePrivateMessage(msg, env, ctx) {
   if (isBanned) return;
 
   const verified = await getVerifiedStatus(env,userId);
+  const activityKey = `last_activity:${userId}`;
+  const lastActivity = Number(await env.TOPIC_MAP.get(activityKey) || "0");
+  const sessionGate = await userSessionCall(env,userId,{
+      action:"gate",
+      messageId:msg.message_id,
+      verifiedStatus:verified || "",
+      lastActivity,
+      inactivitySeconds:CONFIG.INACTIVITY_REVERIFY_SECONDS
+  });
 
-  if (!verified) {
-    const isStart = msg.text && msg.text.trim() === "/start";
-    const pendingMsgId = isStart ? null : msg.message_id;
-    await sendVerificationChallenge(userId, env, pendingMsgId, msg.from);
-    return;
+  if (!sessionGate.allow) {
+      if (sessionGate.challenge) {
+          const isStart = msg.text && msg.text.trim() === "/start";
+          await sendVerificationChallenge(userId,env,isStart?null:msg.message_id,msg.from);
+      }
+      return;
   }
 
-  // 永久信任用户不受24小时闲置验证限制；普通已验证用户按最后发言时间判断。
   if (verified !== "trusted") {
-    const activityKey = `last_activity:${userId}`;
-    const lastActivity = Number(await env.TOPIC_MAP.get(activityKey) || "0");
-    const now = Date.now();
-
-    // 兼容升级前已验证的用户：首次遇到旧数据时从现在开始计算24小时。
-    if (lastActivity > 0 && now - lastActivity >= CONFIG.INACTIVITY_REVERIFY_SECONDS * 1000) {
-      await env.TOPIC_MAP.delete(`verified:${userId}`);
-      await env.TOPIC_MAP.delete(activityKey);
-      Logger.info("verification_required_after_inactivity", {
-        userId,
-        inactiveSeconds: Math.floor((now - lastActivity) / 1000)
+      await env.TOPIC_MAP.put(activityKey,String(Date.now()),{
+          expirationTtl:CONFIG.VERIFIED_EXPIRE_SECONDS
       });
-      await sendVerificationChallenge(userId, env, msg.message_id, msg.from);
-      return;
-    }
-
-    await env.TOPIC_MAP.put(activityKey, String(now), {
-      expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS
-    });
   }
 
   const fr=await inspectIncomingMessage(msg,userId,env);
@@ -1467,6 +1556,7 @@ async function handleWebVerification(request, env, ctx) {
         }), { expirationTtl: 86400 });
     }
 
+    await userSessionCall(env,userId,{action:"complete"});
     await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
     rememberVerified(userId,"1");
     await env.TOPIC_MAP.put(`last_activity:${userId}`, String(Date.now()), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
@@ -1508,7 +1598,23 @@ async function handleWebVerification(request, env, ctx) {
     else await env.TOPIC_MAP.put("user_card:" + userId, String(cardResult.result.message_id));
     await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
 
-    const replay = await replayPendingMessages(userId, state.telegramUser, env, ctx);
+    // Drain messages captured by the per-user Durable Object gate. New messages
+    // arriving during replay are queued until the queue is atomically empty.
+    let queuedIds = [];
+    let replay = { forwarded: 0, failed: 0 };
+    for (let batch = 0; batch < 5; batch++) {
+        const taken = await userSessionCall(env,userId,{action:"take"});
+        queuedIds = [...new Set([...(queuedIds || []), ...(taken.ids || [])])];
+        if (taken.done) break;
+        const pendingKey = `pending:${userId}`;
+        const previous = await safeGetJSON(env,pendingKey,null);
+        const merged = [...new Set([...(Array.isArray(previous?.ids)?previous.ids:[]), ...queuedIds])].slice(-CONFIG.PENDING_MAX_MESSAGES);
+        await env.TOPIC_MAP.put(pendingKey,JSON.stringify({ids:merged,telegramUser:state.telegramUser||null}),{expirationTtl:86400});
+        const batchReplay = await replayPendingMessages(userId,state.telegramUser,env,ctx);
+        replay.forwarded += batchReplay.forwarded;
+        replay.failed += batchReplay.failed;
+        queuedIds = [];
+    }
     if (replay.forwarded) {
         await tgCall(env, "sendMessage", {
             chat_id: userId,
