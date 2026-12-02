@@ -855,6 +855,28 @@ async function replayPendingMessages(userId, telegramUser, env, ctx) {
     return { forwarded: forwardedCount, failed: failedCount };
 }
 
+async function sendAdminHelp(env, threadId) {
+  const helpText = [
+      "📖 **FlyBit 机器人管理帮助**", "",
+      "🌐 **公共管理入口**",
+      "/panel - 在 General 中创建或打开独立管理话题",
+      "/help - 显示本帮助",
+      "/cleanup - 清理已删除话题的用户数据", "",
+      "👥 **用户话题内指令**",
+      "/close - 关闭当前用户对话",
+      "/open - 重新开启当前用户对话",
+      "/trust - 将当前用户设为永久信任",
+      "/reset 或 /verifyreset - 清除验证状态，下次发消息需重新验证",
+      "/ban - 封禁当前用户",
+      "/unban - 解封当前用户",
+      "/info - 查看当前用户信息", "",
+      "💡 用户管理指令必须在对应用户的话题内执行；公共管理话题用于查看帮助和执行全局清理。"
+  ].join(String.fromCharCode(10));
+  return await tgCall(env, "sendMessage", withMessageThreadId({
+      chat_id: env.SUPERGROUP_ID, text: helpText, parse_mode: "Markdown"
+  }, threadId));
+}
+
 async function handleAdminReply(msg, env, ctx) {
   const threadId = msg.message_thread_id;
   const text = (msg.text || "").trim();
@@ -863,6 +885,60 @@ async function handleAdminReply(msg, env, ctx) {
   // 仅允许管理员在群内操作与回信，防止任意群成员向用户私聊注入消息
   if (!senderId || !(await isAdminUser(env, senderId))) {
       return;
+  }
+
+  // 独立公共管理入口：在 General 中发送 /panel，自动创建或打开管理话题
+  if (text === "/panel") {
+      let panelThreadId = await env.TOPIC_MAP.get("admin_panel_thread");
+      if (panelThreadId) {
+          const probe = await tgCall(env, "sendMessage", {
+              chat_id: env.SUPERGROUP_ID,
+              message_thread_id: Number(panelThreadId),
+              text: "📌 管理面板已存在，请进入“机器人管理”话题。"
+          });
+          if (probe.ok) return;
+          await env.TOPIC_MAP.delete("admin_panel_thread");
+      }
+      const created = await tgCall(env, "createForumTopic", {
+          chat_id: env.SUPERGROUP_ID, name: "🤖 机器人管理"
+      });
+      if (!created.ok) {
+          await tgCall(env, "sendMessage", withMessageThreadId({
+              chat_id: env.SUPERGROUP_ID,
+              text: "❌ 创建管理话题失败：" + (created.description || "未知错误")
+          }, threadId));
+          return;
+      }
+      panelThreadId = String(created.result.message_thread_id);
+      await env.TOPIC_MAP.put("admin_panel_thread", panelThreadId);
+      await sendAdminHelp(env, Number(panelThreadId));
+      await tgCall(env, "sendMessage", withMessageThreadId({
+          chat_id: env.SUPERGROUP_ID,
+          text: "✅ 已创建独立的“机器人管理”话题。"
+      }, threadId));
+      Logger.info("admin_panel_created", { adminId: senderId, threadId: panelThreadId });
+      return;
+  }
+
+  // 公共管理话题不对应普通用户，单独处理全局指令
+  const adminPanelThreadId = await env.TOPIC_MAP.get("admin_panel_thread");
+  if (adminPanelThreadId && Number(threadId) === Number(adminPanelThreadId)) {
+      if (text === "/help" || text === "/start") {
+          await sendAdminHelp(env, Number(threadId));
+          return;
+      }
+      if (text === "/cleanup") {
+          ctx.waitUntil(handleCleanupCommand(Number(threadId), env));
+          return;
+      }
+      if (text.startsWith("/")) {
+          await tgCall(env, "sendMessage", {
+              chat_id: env.SUPERGROUP_ID,
+              message_thread_id: Number(threadId),
+              text: "ℹ️ 需要操作具体用户时，请进入该用户的话题执行对应指令。发送 /help 查看帮助。"
+          });
+          return;
+      }
   }
 
   // 【修复】允许在任何话题执行 /cleanup 命令
@@ -894,32 +970,7 @@ async function handleAdminReply(msg, env, ctx) {
   // --- 指令区域 ---
 
   if (text === "/help") {
-      const helpText = [
-          "📖 **管理员指令帮助**",
-          "",
-          "💬 **对话管理**",
-          "/close - 关闭当前用户对话",
-          "/open - 重新开启当前用户对话",
-          "",
-          "🛡️ **验证管理**",
-          "/trust - 将当前用户设为永久信任",
-          "/reset 或 /verifyreset - 清除验证状态，下次发消息需重新验证",
-          "",
-          "👤 **用户管理**",
-          "/ban - 封禁当前用户",
-          "/unban - 解封当前用户",
-          "/info - 查看当前用户信息",
-          "",
-          "🧹 **系统管理**",
-          "/cleanup - 扫描并清理已删除话题的用户数据",
-          "/help - 显示本帮助"
-      ].join(String.fromCharCode(10));
-      await tgCall(env, "sendMessage", {
-          chat_id: env.SUPERGROUP_ID,
-          message_thread_id: threadId,
-          text: helpText,
-          parse_mode: "Markdown"
-      });
+      await sendAdminHelp(env, threadId);
       return;
   }
 
