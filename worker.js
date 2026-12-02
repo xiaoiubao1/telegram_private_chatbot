@@ -1267,7 +1267,8 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
 
     const settings = await getAdminSettings(env);
     const imageMode = settings.verifyMode === "image";
-    const q = imageMode ? generateImageQuestion(env.VERIFY_IMAGE_BASE_URL) : generateMathQuestion(settings.verifyMode);
+    const imageBase = env.VERIFY_IMAGE_BASE_URL || (env.PUBLIC_BASE_URL + "/assets/verify");
+    const q = imageMode ? generateImageQuestion(imageBase) : generateMathQuestion(settings.verifyMode);
     const options = imageMode ? q.options : shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
