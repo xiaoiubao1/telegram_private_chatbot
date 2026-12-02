@@ -510,8 +510,8 @@ async function getAdminSettings(env){
 }
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
-async function showAdminSettings(chatId,env,messageId=null){
- const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
+async function showAdminSettings(chatId,env,messageId=null,settingsOverride=null){
+ const s=settingsOverride||await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
  const v=s.verifyMode==="simple"?"简单":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
  const rows=[
  [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:settings"}],
@@ -1567,22 +1567,16 @@ async function handleCallbackQuery(query, env, ctx) {
             }
 
             const action=data.slice(4);
-            await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             if(action==="settings"){await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
             if(action==="verify_mode:simple"||action==="verify_mode:complex"){
                 const mode=action==="verify_mode:simple"?"simple":"complex";
                 const current=await getAdminSettings(env);
                 const next={...current,verifyMode:mode};
+                // KV 是最终一致性存储，不要立即 read-after-write；同一请求用 next 直接刷新界面。
                 await env.TOPIC_MAP.put("admin_settings",JSON.stringify(next));
-                const saved=await safeGetJSON(env,"admin_settings",null);
-                if(!saved||saved.verifyMode!==mode){
-                    Logger.error("verification_mode_save_failed",new Error("KV read-after-write mismatch"),{adminId,mode,savedMode:saved?.verifyMode});
-                    await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"保存失败，请稍后重试",show_alert:true});
-                    return;
-                }
                 await writeAdminLog(env,"verification_mode_changed",{adminId,mode});
                 await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:mode==="simple"?"已切换为简单验证":"已切换为复杂验证"});
-                const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id);
+                const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id,next);
                 if(!refreshed?.ok && refreshed?.description!=="Bad Request: message is not modified"){
                     Logger.error("verification_menu_refresh_failed",refreshed?.description||"unknown",{adminId,mode,messageId:query.message.message_id});
                     await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"验证模式已保存为："+(mode==="simple"?"简单":"复杂")+"。请重新打开设置菜单查看。"});
@@ -1593,8 +1587,8 @@ async function handleCallbackQuery(query, env, ctx) {
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
             if(action==="logs"){const p=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:20}),a=[];for(const x of p.keys.reverse()){const l=await safeGetJSON(env,x.name,null);if(l)a.push((l.at||"")+" | "+(l.action||"")+" | UID "+(l.userId||"-"));}await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"📜 管理员日志\n\n最近 "+a.length+" 条记录：\n"+(a.join("\n")||"暂无日志"),reply_markup:{inline_keyboard:[[{text:"🔄 刷新日志",callback_data:"adm:logs"}],[{text:"📊 返回运行统计",callback_data:"adm:stats"},{text:"🏠 主菜单",callback_data:"adm:menu"}]]}});return;}
-            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const s=await getAdminSettings(env);s.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
-            if(action==="keyword_toggle"||action==="action_toggle"){const s=await getAdminSettings(env);if(action==="keyword_toggle")s.keywordEnabled=!s.keywordEnabled;else s.violationAction=s.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,action,{adminId,settings:s});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
+            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const settings=await getAdminSettings(env);settings.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"链接过滤模式已更新"});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
+            if(action==="keyword_toggle"||action==="action_toggle"){const settings=await getAdminSettings(env);if(action==="keyword_toggle")settings.keywordEnabled=!settings.keywordEnabled;else settings.violationAction=settings.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,action,{adminId,settings});await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"设置已更新"});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
             if(action==="keyword_add"||action==="keyword_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:action==="keyword_add"?"请发送要添加的关键词。":"请发送要删除的关键词。"});return;}
             if(action==="domain_add"||action==="domain_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"请发送域名，例如 example.com（不要带协议）。"});return;}
             if (action === "menu") {
