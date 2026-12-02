@@ -547,6 +547,8 @@ async function handlePrivateMessage(msg, env, ctx) {
     return;
   }
 
+  // 已验证用户再次发消息时，先补偿此前未成功送达的暂存消息
+  await replayPendingMessages(userId, msg.from, env, ctx);
   await forwardToTopic(msg, userId, key, env, ctx);
 }
 
@@ -596,7 +598,9 @@ async function forwardToTopic(msg, userId, key, env, ctx, afterVerification = fa
 
     // 【修复1】验证话题是否仍然存在（带缓存，降低探测频率）
     // 当话题被删除后，KV中的thread_id仍然存在，但实际话题已不可用
-    if (rec && rec.thread_id) {
+    // 验证成功后的暂存消息回放：跳过可能误判有效话题的探测流程，
+    // 直接以 Telegram 实际转发结果判断是否送达。
+    if (rec && rec.thread_id && !afterVerification) {
         const cacheKey = rec.thread_id;
         const now = Date.now();
         const cached = threadHealthCache.get(cacheKey);
@@ -692,7 +696,7 @@ async function forwardToTopic(msg, userId, key, env, ctx, afterVerification = fa
     }
 
     // 兜底：部分情况下 Telegram 返回 ok 但不带 message_thread_id（可能已落入 General）
-    if (res.ok && (resThreadId === undefined || resThreadId === null)) {
+    if (res.ok && !afterVerification && (resThreadId === undefined || resThreadId === null)) {
         const probe = await probeForumThread(env, rec.thread_id, { userId, reason: "forward_result_missing_thread_id" });
         if (probe.status !== "ok") {
             Logger.warn('forward_suspected_redirect_or_missing', {
@@ -765,6 +769,66 @@ async function forwardToTopic(msg, userId, key, env, ctx, afterVerification = fa
     }
 
     return true;
+}
+
+// 验证后主动回放暂存消息，并将未送达项目保存在 KV 中，避免网页验证成功后丢失。
+async function replayPendingMessages(userId, telegramUser, env, ctx) {
+    const pendingKey = `pending:${userId}`;
+    const saved = await safeGetJSON(env, pendingKey, null);
+    const ids = Array.isArray(saved?.ids) ? saved.ids.slice(-CONFIG.PENDING_MAX_MESSAGES) : [];
+    if (ids.length === 0) return { forwarded: 0, failed: 0 };
+
+    const sender = telegramUser || saved.telegramUser || {
+        id: userId,
+        first_name: "Telegram User"
+    };
+    const remaining = [];
+    let forwardedCount = 0;
+    let failedCount = 0;
+
+    for (const messageId of ids) {
+        if (!messageId) continue;
+        const forwardedKey = `forwarded:${userId}:${messageId}`;
+        if (await env.TOPIC_MAP.get(forwardedKey)) continue;
+
+        const fakeMsg = {
+            message_id: messageId,
+            chat: { id: userId, type: "private" },
+            from: sender
+        };
+
+        try {
+            const delivered = await forwardToTopic(
+                fakeMsg, userId, `user:${userId}`, env, ctx, true
+            );
+            if (delivered === true) {
+                await env.TOPIC_MAP.put(forwardedKey, "1", { expirationTtl: 86400 });
+                forwardedCount++;
+            } else {
+                remaining.push(messageId);
+                failedCount++;
+                Logger.warn("pending_message_not_forwarded", { userId, messageId });
+            }
+        } catch (error) {
+            remaining.push(messageId);
+            failedCount++;
+            Logger.error("pending_message_forward_failed", error, { userId, messageId });
+        }
+    }
+
+    if (remaining.length > 0) {
+        await env.TOPIC_MAP.put(pendingKey, JSON.stringify({
+            ids: remaining,
+            telegramUser: sender
+        }), { expirationTtl: 86400 });
+    } else {
+        await env.TOPIC_MAP.delete(pendingKey);
+    }
+
+    Logger.info("pending_message_replay_finished", {
+        userId, forwardedCount, failedCount, remainingCount: remaining.length
+    });
+    return { forwarded: forwardedCount, failed: failedCount };
 }
 
 async function handleAdminReply(msg, env, ctx) {
@@ -1020,30 +1084,36 @@ async function handleWebVerification(request, env, ctx) {
     await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, text: report, parse_mode: "HTML", disable_web_page_preview: true });
     await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
 
-    const pendingIds = Array.isArray(state.pending_ids) ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES) : [];
-    let forwardedCount = 0;
-    let failedCount = 0;
-    for (const pendingId of pendingIds) {
-        if (!pendingId) continue;
-        const key = `forwarded:${userId}:${pendingId}`;
-        if (await env.TOPIC_MAP.get(key)) continue;
-        const fakeMsg = { message_id: pendingId, chat: { id: userId, type: "private" }, from: state.telegramUser || { id: userId, first_name: "Telegram User" } };
-        try {
-            const forwarded = await forwardToTopic(fakeMsg, userId, `user:${userId}`, env, ctx, true);
-            if (forwarded !== true) {
-                Logger.warn("pending_message_not_forwarded", { userId, messageId: pendingId });
-                failedCount++;
-                continue;
-            }
-            await env.TOPIC_MAP.put(key, "1", { expirationTtl: 3600 });
-            forwardedCount++;
-        } catch (forwardError) {
-            Logger.error("pending_message_forward_failed", forwardError, { userId, messageId: pendingId });
-            failedCount++;
-        }
+    const pendingIds = Array.isArray(state.pending_ids)
+        ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES)
+        : [];
+    if (pendingIds.length > 0) {
+        // 先持久化待发送列表，再清理验证挑战，确保后续失败仍可重试。
+        const pendingKey = `pending:${userId}`;
+        const previous = await safeGetJSON(env, pendingKey, null);
+        const mergedIds = [...new Set([
+            ...(Array.isArray(previous?.ids) ? previous.ids : []),
+            ...pendingIds
+        ])].slice(-CONFIG.PENDING_MAX_MESSAGES);
+        await env.TOPIC_MAP.put(pendingKey, JSON.stringify({
+            ids: mergedIds,
+            telegramUser: state.telegramUser || previous?.telegramUser || null
+        }), { expirationTtl: 86400 });
     }
-    if (forwardedCount) await tgCall(env, "sendMessage", { chat_id: userId, text: `📩 验证期间的 ${forwardedCount} 条消息已转发。` });
-    if (failedCount) await tgCall(env, "sendMessage", { chat_id: userId, text: `⚠️ 有 ${failedCount} 条验证期间的消息暂时未能转发，请在此处重新发送这些消息。` });
+
+    const replay = await replayPendingMessages(userId, state.telegramUser, env, ctx);
+    if (replay.forwarded) {
+        await tgCall(env, "sendMessage", {
+            chat_id: userId,
+            text: `📩 验证期间的 ${replay.forwarded} 条消息已转发到管理员话题。`
+        });
+    }
+    if (replay.failed) {
+        await tgCall(env, "sendMessage", {
+            chat_id: userId,
+            text: `⚠️ 有 ${replay.failed} 条消息暂时未送达，系统已保留并会在你下次发消息时自动重试，无需重新发送。`
+        });
+    }
     Logger.info("web_verification_passed", { userId, ip: audit.ip, country: audit.country, city: audit.city, asn: audit.asn });
     return new Response(JSON.stringify({ ok: true }), { headers });
 }
