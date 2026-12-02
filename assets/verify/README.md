@@ -4,9 +4,9 @@
 
 ## 目录
 
-- `public/assets/verify/food/`：10 张食物 SVG
-- `public/assets/verify/objects/`：10 张日常物品 SVG
-- `assets/verify/manifest.json`：20 个素材文件清单
+- `public/assets/verify/food/`：18 张食物 SVG
+- `public/assets/verify/objects/`：18 张日常物品 SVG
+- `assets/verify/manifest.json`：36 个素材文件清单
 
 Worker 自动使用当前 Worker 域名下的 `/assets/verify/` 路径，例如：
 
