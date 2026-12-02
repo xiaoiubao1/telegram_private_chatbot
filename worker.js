@@ -358,28 +358,20 @@ function shuffleArray(arr) {
 }
 
 // 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
-function generateImageQuestion() {
+function generateImageQuestion(imageBaseUrl) {
+ const base=String(imageBaseUrl||"").replace(/\/+$/,"");
+ if(!/^https:\/\//i.test(base)) throw new Error("VERIFY_IMAGE_BASE_URL must be an HTTPS URL");
  const foods=[
-  {label:"苹果",image:"https://images.unsplash.com/photo-1560806887-1e4cd0b6cbd6?w=480&h=360&fit=crop"},
-  {label:"香蕉",image:"https://images.unsplash.com/photo-1571771894821-ce9b6c11b08e?w=480&h=360&fit=crop"},
-  {label:"披萨",image:"https://images.unsplash.com/photo-1513104890138-7c749659a591?w=480&h=360&fit=crop"},
-  {label:"胡萝卜",image:"https://images.unsplash.com/photo-1445282768818-728615cc910a?w=480&h=360&fit=crop"},
-  {label:"面包",image:"https://images.unsplash.com/photo-1509440159596-0249088772ff?w=480&h=360&fit=crop"},
-  {label:"草莓",image:"https://images.unsplash.com/photo-1464965911861-746a04b4bca6?w=480&h=360&fit=crop"}
+  {label:"苹果",key:"food/apple-001.webp"},{label:"香蕉",key:"food/banana-001.webp"},{label:"披萨",key:"food/pizza-001.webp"},{label:"胡萝卜",key:"food/carrot-001.webp"},{label:"面包",key:"food/bread-001.webp"},{label:"草莓",key:"food/strawberry-001.webp"},{label:"葡萄",key:"food/grapes-001.webp"},{label:"西瓜",key:"food/watermelon-001.webp"},{label:"鸡蛋",key:"food/egg-001.webp"},{label:"西兰花",key:"food/broccoli-001.webp"}
  ];
  const objects=[
-  {label:"手表",image:"https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=480&h=360&fit=crop"},
-  {label:"手机",image:"https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=480&h=360&fit=crop"},
-  {label:"背包",image:"https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=480&h=360&fit=crop"},
-  {label:"相机",image:"https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=480&h=360&fit=crop"},
-  {label:"书本",image:"https://images.unsplash.com/photo-1544947950-fa07a98d237f?w=480&h=360&fit=crop"},
-  {label:"耳机",image:"https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=480&h=360&fit=crop"}
+  {label:"手表",key:"objects/watch-001.webp"},{label:"手机",key:"objects/phone-001.webp"},{label:"背包",key:"objects/backpack-001.webp"},{label:"相机",key:"objects/camera-001.webp"},{label:"书本",key:"objects/book-001.webp"},{label:"耳机",key:"objects/headphones-001.webp"},{label:"水杯",key:"objects/mug-001.webp"},{label:"键盘",key:"objects/keyboard-001.webp"},{label:"眼镜",key:"objects/glasses-001.webp"},{label:"雨伞",key:"objects/umbrella-001.webp"}
  ];
  const target=secureRandomInt(0,2)===0?"food":"object";
  const good=shuffleArray((target==="food"?foods:objects).slice()).slice(0,4);
  const other=shuffleArray((target==="food"?objects:foods).slice()).slice(0,5);
- const options=shuffleArray(good.concat(other)).map(x=>({image:x.image,label:x.label,type:(foods.some(f=>f.image===x.image)?"food":"object")}));
- return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?i:-1).filter(i=>i>=0)};
+ const options=shuffleArray(good.concat(other)).map(x=>({image:base+"/"+x.key,key:x.key,type:foods.some(f=>f.key===x.key)?"food":"object"}));
+ return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?-1===i?-1:i:-1).filter(i=>i>=0)};
 }
 
 function generateMathQuestion(mode = "complex") {
@@ -1275,7 +1267,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
 
     const settings = await getAdminSettings(env);
     const imageMode = settings.verifyMode === "image";
-    const q = imageMode ? generateImageQuestion() : generateMathQuestion(settings.verifyMode);
+    const q = imageMode ? generateImageQuestion(env.VERIFY_IMAGE_BASE_URL) : generateMathQuestion(settings.verifyMode);
     const options = imageMode ? q.options : shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
