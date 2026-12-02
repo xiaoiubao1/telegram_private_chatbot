@@ -857,7 +857,7 @@ async function replayPendingMessages(userId, telegramUser, env, ctx) {
 
 async function sendAdminHelp(env, threadId) {
   const helpText = [
-      "📖 **FlyBit 机器人管理帮助**", "",
+      "📖 **小鹿包机器人管理帮助**", "",
       "🌐 **公共管理入口**",
       "/panel - 在 General 中创建或打开独立管理话题",
       "/help - 显示本帮助",
