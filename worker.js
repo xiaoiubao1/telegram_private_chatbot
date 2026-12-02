@@ -358,53 +358,25 @@ function shuffleArray(arr) {
 }
 
 // 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
-function generateMathQuestion() {
-    let expression;
-    let answer;
-
-    const a = secureRandomInt(3, 16);
-    const b = secureRandomInt(2, 13);
-    const c = secureRandomInt(2, 11);
-    const d = secureRandomInt(2, 10);
-
-    switch (secureRandomInt(0, 4)) {
-        case 0:
-            // 先乘除后加减
-            expression = `${a} + ${b} × ${c} - ${d}`;
-            answer = a + b * c - d;
-            break;
-        case 1:
-            // 括号优先
-            expression = `(${a} + ${b}) × ${c} - ${d}`;
-            answer = (a + b) * c - d;
-            break;
-        case 2:
-            expression = `${a} × ${b} + ${c} × ${d}`;
-            answer = a * b + c * d;
-            break;
-        default:
-            expression = `(${a} + ${b}) × (${c} + ${d})`;
-            answer = (a + b) * (c + d);
-            break;
-    }
-
-    const offsets = shuffleArray([-9, -5, -2, -1, 1, 2, 5, 9]);
-    const wrong = [];
-    for (const offset of offsets) {
-        const candidate = answer + offset;
-        if (candidate > 0 && candidate !== answer && !wrong.includes(candidate)) {
-            wrong.push(candidate);
+function generateMathQuestion(mode = "complex") {
+    let expression, answer;
+    if (mode === "simple") {
+        const a = secureRandomInt(1, 20), b = secureRandomInt(1, 20);
+        if (secureRandomInt(0, 2) === 0) { expression = a + " + " + b; answer = a + b; }
+        else { const high = Math.max(a, b), low = Math.min(a, b); expression = high + " - " + low; answer = high - low; }
+    } else {
+        const a = secureRandomInt(3, 16), b = secureRandomInt(2, 13), c = secureRandomInt(2, 11), d = secureRandomInt(2, 10);
+        switch (secureRandomInt(0, 4)) {
+            case 0: expression = a + " + " + b + " × " + c + " - " + d; answer = a + b * c - d; break;
+            case 1: expression = "(" + a + " + " + b + ") × " + c + " - " + d; answer = (a + b) * c - d; break;
+            case 2: expression = a + " × " + b + " + " + c + " × " + d; answer = a * b + c * d; break;
+            default: expression = "(" + a + " + " + b + ") × (" + c + " + " + d + ")"; answer = (a + b) * (c + d); break;
         }
-        if (wrong.length === 3) break;
     }
-
-    return {
-        question: `请计算：${expression} = ?`,
-        correct_answer: String(answer),
-        incorrect_answers: wrong.map(String)
-    };
+    const offsets = shuffleArray([-9, -5, -2, -1, 1, 2, 5, 9]), wrong = [];
+    for (const offset of offsets) { const candidate = answer + offset; if (candidate > 0 && candidate !== answer && !wrong.includes(candidate)) wrong.push(candidate); if (wrong.length === 3) break; }
+    return { question: "请计算：" + expression + " = ?", correct_answer: String(answer), incorrect_answers: wrong.map(String) };
 }
-
 // 速率限制检查
 async function checkRateLimit(userId, env, action = 'message', limit = 20, window = 60) {
     const key = `ratelimit:${action}:${userId}`;
@@ -521,10 +493,10 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 
-async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true};}
+async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:s?.verifyMode==="simple"?"simple":"complex"};}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
-async function showAdminSettings(chatId,env){const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};return await tgCall(env,"sendMessage",{chat_id:chatId,text:["⚙️ 过滤设置","链接过滤："+m[s.linkMode],"违规处理："+(s.violationAction==="notify"?"通知管理员并转发标记":"拦截不转发"),"关键词过滤："+(s.keywordEnabled?"开启":"关闭")].join(String.fromCharCode(10)),reply_markup:{inline_keyboard:[[{text:"链接关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],[{text:"黑名单",callback_data:"adm:linkmode:blacklist"},{text:"白名单",callback_data:"adm:linkmode:whitelist"}],[{text:s.keywordEnabled?"关闭关键词过滤":"开启关键词过滤",callback_data:"adm:keyword_toggle"}],[{text:"管理关键词",callback_data:"adm:keywords"},{text:"切换违规处理",callback_data:"adm:action_toggle"}],[{text:"添加域名规则",callback_data:"adm:domain_add"},{text:"删除域名规则",callback_data:"adm:domain_remove"}],[{text:"返回主菜单",callback_data:"adm:menu"}]]}});}
+async function showAdminSettings(chatId,env){const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};return await tgCall(env,"sendMessage",{chat_id:chatId,text:["⚙️ 过滤设置","链接过滤："+m[s.linkMode],"违规处理："+(s.violationAction==="notify"?"通知管理员并转发标记":"拦截不转发"),"关键词过滤："+(s.keywordEnabled?"开启":"关闭"),"人机验证难度："+(s.verifyMode==="simple"?"简单验证（单步加减法）":"复杂验证（混合运算与括号）")].join(String.fromCharCode(10)),reply_markup:{inline_keyboard:[[{text:"链接关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],[{text:"黑名单",callback_data:"adm:linkmode:blacklist"},{text:"白名单",callback_data:"adm:linkmode:whitelist"}],[{text:s.keywordEnabled?"关闭关键词过滤":"开启关键词过滤",callback_data:"adm:keyword_toggle"}],[{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],[{text:"管理关键词",callback_data:"adm:keywords"},{text:"切换违规处理",callback_data:"adm:action_toggle"}],[{text:"添加域名规则",callback_data:"adm:domain_add"},{text:"删除域名规则",callback_data:"adm:domain_remove"}],[{text:"返回主菜单",callback_data:"adm:menu"}]]}});}
 async function showKeywordMenu(chatId,env){const a=await getKeywordList(env);return await tgCall(env,"sendMessage",{chat_id:chatId,text:"📝 关键词列表\n\n"+(a.length?a.map((w,i)=>(i+1)+". "+w).join("\n"):"暂无关键词"),reply_markup:{inline_keyboard:[[{text:"添加关键词",callback_data:"adm:keyword_add"},{text:"删除关键词",callback_data:"adm:keyword_remove"}],[{text:"返回设置",callback_data:"adm:settings"}]]}});}
 async function showAdminStats(chatId,env){const u=await env.TOPIC_MAP.list({prefix:"user:",limit:1000}),v=await env.TOPIC_MAP.list({prefix:"verified:",limit:1000}),b=await env.TOPIC_MAP.list({prefix:"banned:",limit:1000}),l=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:1000});let t=0;for(const x of v.keys)if(await env.TOPIC_MAP.get(x.name)==="trusted")t++;await tgCall(env,"sendMessage",{chat_id:chatId,text:["📊 机器人统计","用户记录："+u.keys.length+(u.list_complete?"":"+"),"验证记录："+v.keys.length+(v.list_complete?"":"+"),"永久信任："+t,"封禁记录："+b.keys.length+(b.list_complete?"":"+"),"近30天日志："+l.keys.length+(l.list_complete?"":"+")].join(String.fromCharCode(10))});}
 async function sendAdminDocument(chatId,env,filename,content,caption){const f=new FormData();f.append("chat_id",String(chatId));f.append("caption",caption||"");f.append("document",new Blob([content],{type:"text/csv;charset=utf-8"}),filename);const base=(env.API_BASE||"https://api.telegram.org").replace("http://","https://");const r=await fetch(base+"/bot"+env.BOT_TOKEN+"/sendDocument",{method:"POST",body:f});return await r.json();}
@@ -1229,11 +1201,12 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
         return;
     }
 
-    const q = generateMathQuestion();
+    const settings = await getAdminSettings(env);
+    const q = generateMathQuestion(settings.verifyMode);
     const options = shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
-        userId, question: q.question, options,
+        userId, question: q.question, options, verifyMode: settings.verifyMode,
         answerIndex: options.indexOf(q.correct_answer),
         pending_ids: pendingMsgId ? [pendingMsgId] : [],
         telegramUser: telegramUser || null, attempts: 0,
@@ -1457,6 +1430,7 @@ async function handleCallbackQuery(query, env, ctx) {
             const action=data.slice(4);
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             if(action==="settings"){await showAdminSettings(query.message.chat.id,env);return;}
+            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
             if(action==="keywords"){await showKeywordMenu(query.message.chat.id,env);return;}
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
