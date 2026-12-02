@@ -544,43 +544,34 @@ async function sendPrivateAdminHelp(chatId, env) {
 async function handlePrivateAdminCommand(msg, env, ctx) {
     const chatId = msg.chat.id;
     const text = (msg.text || "").trim();
-    const parts = text.split(/\\s+/);
+    const parts = text.split(/\s+/);
     let command = (parts[0] || "").split("@")[0].toLowerCase();
     let targetText = parts[1] || "";
 
-    // 按钮操作后，管理员只需发送目标用户 UID
-    if (!text.startsWith("/")) {
-        const pendingAction = await env.TOPIC_MAP.get(`admin_action:${msg.from.id}`);
-        if (!pendingAction) return false;
-        command = `/${pendingAction}`;
-        targetText = text.trim();
-        await env.TOPIC_MAP.delete(`admin_action:${msg.from.id}`);
-    }
-
+    // 按钮操作后的输入：用户 UID、关键词或域名
     if (!text.startsWith("/")) {
         const pending=await env.TOPIC_MAP.get("admin_action:"+msg.from.id);
-        if(pending==="domain_add"||pending==="domain_remove"){
-            let domain=text.trim().toLowerCase();
-            domain=domain.replace("https://","").replace("http://","");
-            if(domain.startsWith("www."))domain=domain.slice(4);
-            domain=domain.split(/[\/:?#\s]/)[0];
-            if(!domain||!domain.includes(".")||domain.length>253){await tgCall(env,"sendMessage",{chat_id:chatId,text:"域名格式无效，例如 example.com。"});return true;}
-            const settings=await getAdminSettings(env),key=settings.linkMode==="blacklist"?"filter:link_blacklist":"filter:link_whitelist";
-            const rules=await safeGetJSON(env,key,[]);
-            if(pending==="domain_add"){if(!rules.includes(domain))rules.push(domain);}else{const index=rules.indexOf(domain);if(index>=0)rules.splice(index,1);}
-            await env.TOPIC_MAP.put(key,JSON.stringify(rules.slice(0,500)));
-            await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);
-            await writeAdminLog(env,pending,{adminId:msg.from.id,domain,mode:settings.linkMode});
-            await showAdminSettings(chatId,env);return true;
-        }
+        if(!pending)return false;
         if(pending==="keyword_add"||pending==="keyword_remove"){
             const word=text.trim().slice(0,50),words=await getKeywordList(env);
             if(!word||word.startsWith("/")){await tgCall(env,"sendMessage",{chat_id:chatId,text:"请输入有效关键词。"});return true;}
             if(pending==="keyword_add"){if(!words.some(x=>x.toLowerCase()===word.toLowerCase()))words.push(word);await env.TOPIC_MAP.put("filter:keywords",JSON.stringify(words.slice(0,200)));}
             else await env.TOPIC_MAP.put("filter:keywords",JSON.stringify(words.filter(x=>x.toLowerCase()!==word.toLowerCase())));
-            await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);await writeAdminLog(env,pending,{adminId:msg.from.id,keyword:word});await showKeywordMenu(chatId,env);return true;
+            await writeAdminLog(env,pending,{adminId:msg.from.id,keyword:word});await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);await showKeywordMenu(chatId,env);return true;
         }
+        if(pending==="domain_add"||pending==="domain_remove"){
+            let domain=text.trim().toLowerCase().replace("https://","").replace("http://","");
+            if(domain.startsWith("www."))domain=domain.slice(4);
+            domain=domain.split(/[\/:?#\s]/)[0];
+            if(!domain||!domain.includes(".")||domain.length>253){await tgCall(env,"sendMessage",{chat_id:chatId,text:"域名格式无效，例如 example.com。"});return true;}
+            const settings=await getAdminSettings(env),key=settings.linkMode==="blacklist"?"filter:link_blacklist":"filter:link_whitelist",rules=await safeGetJSON(env,key,[]);
+            if(pending==="domain_add"){if(!rules.includes(domain))rules.push(domain);}else{const n=rules.indexOf(domain);if(n>=0)rules.splice(n,1);}
+            await env.TOPIC_MAP.put(key,JSON.stringify(rules.slice(0,500)));await writeAdminLog(env,pending,{adminId:msg.from.id,domain,mode:settings.linkMode});
+            await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);await showAdminSettings(chatId,env);return true;
+        }
+        command="/"+pending;targetText=text.trim();await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);
     }
+
     if (command === "/admin" || command === "/start") {
         await sendPrivateAdminHelp(chatId, env);
         return true;
