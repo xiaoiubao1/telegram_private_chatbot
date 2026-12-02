@@ -500,13 +500,14 @@ async function showAdminSettings(chatId,env){
  const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
  const v=s.verifyMode==="simple"?"简单":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
  const rows=[
- [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:linkmode:off"}],
- [{text:"🚨 违规处理",callback_data:"adm:action_toggle"},{text:"当前："+a,callback_data:"adm:action_toggle"}],
- [{text:"🔑 关键词过滤",callback_data:"adm:keyword_toggle"},{text:s.keywordEnabled?"✅ 已开启":"❌ 已关闭",callback_data:"adm:keyword_toggle"}],
- [{text:"🧩 验证难度",callback_data:"adm:verify_mode:simple"},{text:"当前："+v,callback_data:"adm:verify_mode:complex"}],
+ [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:settings"}],
+ [{text:"🚨 违规处理",callback_data:"adm:action_toggle"},{text:"当前："+a,callback_data:"adm:settings"}],
+ [{text:"🔑 关键词过滤",callback_data:"adm:keyword_toggle"},{text:s.keywordEnabled?"✅ 已开启":"❌ 已关闭",callback_data:"adm:settings"}],
+ [{text:"🧩 验证难度",callback_data:"adm:verify_mode:simple"},{text:"当前："+v,callback_data:"adm:settings"}],
  [{text:"🔒 链接：关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],
  [{text:"黑名单模式",callback_data:"adm:linkmode:blacklist"},{text:"白名单模式",callback_data:"adm:linkmode:whitelist"}],
  [{text:"管理关键词",callback_data:"adm:keywords"},{text:"添加域名规则",callback_data:"adm:domain_add"}],
+ [{text:"删除域名规则",callback_data:"adm:domain_remove"}],
  [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
  [{text:"返回主菜单",callback_data:"adm:menu"}]
  ];
