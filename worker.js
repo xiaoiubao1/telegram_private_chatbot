@@ -73,7 +73,20 @@ export class UserSessionDO extends DurableObject {
                 state.draining = false;
                 state.queue = [];
                 await txn.put("state", state);
-                return { ok: true };
+                return { ok: true, verified: true, trusted: true };
+            }
+            if (action === "status") {
+                return { verified: Boolean(state.verified), trusted: Boolean(state.trusted), draining: Boolean(state.draining), initialized: Boolean(state.initialized) };
+            }
+            if (action === "getSettings") {
+                const settings = await txn.get("admin_settings");
+                return { settings: settings || null };
+            }
+            if (action === "saveSettings") {
+                const settings = input.settings;
+                if (!settings || typeof settings !== "object") return { ok: false, error: "invalid_settings" };
+                await txn.put("admin_settings", settings);
+                return { ok: true, settings };
             }
             return { ok: false, error: "unknown_action" };
         });
@@ -359,10 +372,11 @@ async function probeForumThread(env, expectedThreadId, { userId, reason, doubleC
 }
 
 async function resetUserVerificationAndRequireReverify(env, { userId, userKey, oldThreadId, pendingMsgId, reason }) {
-    await userSessionCall(env,userId,{action:"reset"});
-    // 清理旧映射与验证状态：用户需要重新做人机验证
+    const resetState=await userSessionCall(env,userId,{action:"reset"});
+    if(!resetState.ok) throw new Error("Durable Object verification reset failed");
+    // 先重置权威状态，再清理 KV 镜像与本实例缓存。
+    forgetVerified(userId);
     await env.TOPIC_MAP.delete(`verified:${userId}`);
-      forgetVerified(userId);
     await env.TOPIC_MAP.put(`needs_verify:${userId}`, "1", { expirationTtl: CONFIG.NEEDS_REVERIFY_TTL_SECONDS });
     await env.TOPIC_MAP.delete(`retry:${userId}`);
 
@@ -610,7 +624,6 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 
-const adminSettingsCache = new Map();
 function normalizeAdminSettings(s){
  return {
   linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",
@@ -620,19 +633,21 @@ function normalizeAdminSettings(s){
  };
 }
 async function getAdminSettings(env){
- const cached=adminSettingsCache.get("admin_settings");
- if(cached && cached.expiresAt>Date.now()) return {...cached.value};
- const raw=await safeGetJSON(env,"admin_settings",null);
- const value=normalizeAdminSettings(raw);
- adminSettingsCache.set("admin_settings",{value,expiresAt:Date.now()+10*60*1000});
- if(raw?.verifyMode==="image") await env.TOPIC_MAP.put("admin_settings",JSON.stringify(value));
- return {...value};
+ const stored=await userSessionCall(env,"__global_admin_settings__",{action:"getSettings"});
+ if(stored.settings) return normalizeAdminSettings(stored.settings);
+ // 首次迁移：将现有 KV 设置导入 Durable Object，后续以 DO 为唯一权威来源。
+ const legacy=normalizeAdminSettings(await safeGetJSON(env,"admin_settings",null));
+ const saved=await userSessionCall(env,"__global_admin_settings__",{action:"saveSettings",settings:legacy});
+ if(!saved.ok) throw new Error("Unable to initialize admin settings in Durable Object");
+ return legacy;
 }
 async function saveAdminSettings(env,value){
  const normalized=normalizeAdminSettings(value);
+ const saved=await userSessionCall(env,"__global_admin_settings__",{action:"saveSettings",settings:normalized});
+ if(!saved.ok) throw new Error("Unable to persist admin settings in Durable Object");
+ // 保留 KV 镜像，兼容旧版工具与排障；运行时读取以 DO 为准。
  await env.TOPIC_MAP.put("admin_settings",JSON.stringify(normalized));
- adminSettingsCache.set("admin_settings",{value:normalized,expiresAt:Date.now()+10*60*1000});
- return {...normalized};
+ return normalized;
 }
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
@@ -1675,15 +1690,16 @@ async function handleCallbackQuery(query, env, ctx) {
             }
             if (action === "ban") await env.TOPIC_MAP.put("banned:" + targetId,"1");
             if (action === "unban") await env.TOPIC_MAP.delete("banned:" + targetId);
-            if (action === "trust") { await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await userSessionCall(env,targetId,{action:"trust"}); rememberVerified(targetId,"trusted"); }
-            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); forgetVerified(targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await userSessionCall(env,targetId,{action:"reset"}); }
+            if (action === "trust") { const session=await userSessionCall(env,targetId,{action:"trust"}); if(!session.ok||!session.trusted) throw new Error("Durable Object trust update failed"); await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); rememberVerified(targetId,"trusted"); }
+            if (action === "reset") { const session=await userSessionCall(env,targetId,{action:"reset"}); if(!session.ok) throw new Error("Durable Object reset failed"); forgetVerified(targetId); await env.TOPIC_MAP.delete("verified:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); }
             await writeAdminLog(env,"user_card_action",{adminId:adminId,userId:targetId,action:action});
             const statusText = action === "ban" ? "🚫 用户已封禁" : action === "unban" ? "✅ 已解除封禁" : action === "trust" ? "🌟 已设为永久信任" : action === "reset" ? "🔄 已重置验证" : "🔄 已刷新用户信息";
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:statusText,show_alert:true});
             const rec = await safeGetJSON(env,"user:" + targetId,null);
             const audit = await safeGetJSON(env,"verify_audit:" + targetId,null);
             const banned = Boolean(await env.TOPIC_MAP.get("banned:" + targetId));
-            const verified = await env.TOPIC_MAP.get("verified:" + targetId);
+            const sessionStatus = await userSessionCall(env,targetId,{action:"status"});
+            const verified = sessionStatus.trusted ? "trusted" : sessionStatus.verified ? "1" : null;
             const userTitle = rec && rec.title ? rec.title : "未知用户";
             const infoLines = ["🛡️ <b>用户信息与安全状态</b>","Telegram UID: <code>" + targetId + "</code>","昵称/话题: " + htmlEscape(userTitle),"用户名: " + (audit && audit.telegramUsername ? "@" + htmlEscape(audit.telegramUsername) : "无"),"验证状态: " + (verified === "trusted" ? "🌟 永久信任" : verified ? "✅ 已验证" : "❌ 未验证"),"封禁状态: " + (banned ? "🚫 已封禁" : "✅ 正常"),"IP: <code>" + htmlEscape(audit && audit.ip || "未知") + "</code>","地区: " + htmlEscape(audit ? [audit.country,audit.region,audit.city].filter(Boolean).join(" / ") : "未知"),"网络: ASN " + htmlEscape(audit && audit.asn || "未知") + " · " + htmlEscape(audit && audit.asOrganization || "未知"),"时区: " + htmlEscape(audit && audit.timezone || "未知") + " · Cloudflare 节点: " + htmlEscape(audit && audit.colo || "未知"),"语言: " + htmlEscape(audit && audit.language || "未知"),"浏览器/设备: <code>" + htmlEscape(audit && audit.userAgent || "未知") + "</code>","验证时间: " + htmlEscape(audit && audit.verifiedAt || "未知"),
                 "语言: " + htmlEscape(audit && audit.language || "未知"),"WebRTC: " + (audit && audit.webrtc ? (audit.webrtc.supported ? "支持" : "不支持/不可用") + "；ICE 收集：" + (audit.webrtc.completed ? "完成" : "未完成") : "未收到检测结果"),"WebRTC 公网候选 IP: " + htmlEscape(audit && audit.webrtc && audit.webrtc.publicIps && audit.webrtc.publicIps.length ? audit.webrtc.publicIps.join(", ") : "未发现"),"WebRTC 局域网候选 IP: " + htmlEscape(audit && audit.webrtc && audit.webrtc.localIps && audit.webrtc.localIps.length ? audit.webrtc.localIps.join(", ") : "未发现")];
@@ -1714,10 +1730,9 @@ async function handleCallbackQuery(query, env, ctx) {
                 const mode=action==="verify_mode:simple"?"simple":"complex";
                 const current=await getAdminSettings(env);
                 const next={...current,verifyMode:mode};
-                // KV 是最终一致性存储，不要立即 read-after-write；同一请求用 next 直接刷新界面。
-                await saveAdminSettings(env,next);
-                await writeAdminLog(env,"verification_mode_changed",{adminId,mode});
-                const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id,next);
+                const saved=await saveAdminSettings(env,next);
+                await writeAdminLog(env,"verification_mode_changed",{adminId,mode,previous:current.verifyMode});
+                const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id,saved);
                 if(!refreshed?.ok && refreshed?.description!=="Bad Request: message is not modified"){
                     Logger.error("verification_menu_refresh_failed",refreshed?.description||"unknown",{adminId,mode,messageId:query.message.message_id});
                     await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"验证模式已保存为："+(mode==="simple"?"简单":"复杂")+"。请重新打开设置菜单查看。"});
@@ -1728,8 +1743,8 @@ async function handleCallbackQuery(query, env, ctx) {
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
             if(action==="logs"){const p=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:20}),a=[];for(const x of p.keys.reverse()){const l=await safeGetJSON(env,x.name,null);if(l)a.push((l.at||"")+" | "+(l.action||"")+" | UID "+(l.userId||"-"));}await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"📜 管理员日志\n\n最近 "+a.length+" 条记录：\n"+(a.join("\n")||"暂无日志"),reply_markup:{inline_keyboard:[[{text:"🔄 刷新日志",callback_data:"adm:logs"}],[{text:"📊 返回运行统计",callback_data:"adm:stats"},{text:"🏠 主菜单",callback_data:"adm:menu"}]]}});return;}
-            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const settings=await getAdminSettings(env);settings.linkMode=mode;await saveAdminSettings(env,settings);await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
-            if(action==="keyword_toggle"||action==="action_toggle"){const settings=await getAdminSettings(env);if(action==="keyword_toggle")settings.keywordEnabled=!settings.keywordEnabled;else settings.violationAction=settings.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,action,{adminId,settings});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
+            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode)){await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"无效的链接过滤模式",show_alert:true});return;}const settings=await getAdminSettings(env);const previous=settings.linkMode;settings.linkMode=mode;const saved=await saveAdminSettings(env,settings);await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode,previous});await showAdminSettings(query.message.chat.id,env,query.message.message_id,saved);return;}
+            if(action==="keyword_toggle"||action==="action_toggle"){const settings=await getAdminSettings(env);if(action==="keyword_toggle")settings.keywordEnabled=!settings.keywordEnabled;else settings.violationAction=settings.violationAction==="notify"?"delete":"notify";const saved=await saveAdminSettings(env,settings);await writeAdminLog(env,action,{adminId,settings:saved});await showAdminSettings(query.message.chat.id,env,query.message.message_id,saved);return;}
             if(action==="keyword_add"||action==="keyword_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:action==="keyword_add"?"请发送要添加的关键词。":"请发送要删除的关键词。"});return;}
             if(action==="domain_add"||action==="domain_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"请发送域名，例如 example.com（不要带协议）。"});return;}
             if (action === "menu") {
