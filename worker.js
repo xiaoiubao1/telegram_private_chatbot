@@ -541,7 +541,7 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
     if (!text.startsWith("/")) {
         const pendingAction = await env.TOPIC_MAP.get(`admin_action:${msg.from.id}`);
         if (!pendingAction) return false;
-        command = pendingAction;
+        command = `/${pendingAction}`;
         targetText = text.trim();
         await env.TOPIC_MAP.delete(`admin_action:${msg.from.id}`);
     }
