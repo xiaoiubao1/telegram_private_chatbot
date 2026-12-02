@@ -496,7 +496,23 @@ export default {
 async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:s?.verifyMode==="simple"?"simple":"complex"};}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
-async function showAdminSettings(chatId,env){const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};return await tgCall(env,"sendMessage",{chat_id:chatId,text:["⚙️ 过滤设置","链接过滤："+m[s.linkMode],"违规处理："+(s.violationAction==="notify"?"通知管理员并转发标记":"拦截不转发"),"关键词过滤："+(s.keywordEnabled?"开启":"关闭"),"人机验证难度："+(s.verifyMode==="simple"?"简单验证（单步加减法）":"复杂验证（混合运算与括号）")].join(String.fromCharCode(10)),reply_markup:{inline_keyboard:[[{text:"链接关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],[{text:"黑名单",callback_data:"adm:linkmode:blacklist"},{text:"白名单",callback_data:"adm:linkmode:whitelist"}],[{text:s.keywordEnabled?"关闭关键词过滤":"开启关键词过滤",callback_data:"adm:keyword_toggle"}],[{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],[{text:"管理关键词",callback_data:"adm:keywords"},{text:"切换违规处理",callback_data:"adm:action_toggle"}],[{text:"添加域名规则",callback_data:"adm:domain_add"},{text:"删除域名规则",callback_data:"adm:domain_remove"}],[{text:"返回主菜单",callback_data:"adm:menu"}]]}});}
+async function showAdminSettings(chatId,env){
+ const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
+ const v=s.verifyMode==="simple"?"简单":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
+ const rows=[
+ [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:linkmode:off"}],
+ [{text:"🚨 违规处理",callback_data:"adm:action_toggle"},{text:"当前："+a,callback_data:"adm:action_toggle"}],
+ [{text:"🔑 关键词过滤",callback_data:"adm:keyword_toggle"},{text:s.keywordEnabled?"✅ 已开启":"❌ 已关闭",callback_data:"adm:keyword_toggle"}],
+ [{text:"🧩 验证难度",callback_data:"adm:verify_mode:simple"},{text:"当前："+v,callback_data:"adm:verify_mode:complex"}],
+ [{text:"🔒 链接：关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],
+ [{text:"黑名单模式",callback_data:"adm:linkmode:blacklist"},{text:"白名单模式",callback_data:"adm:linkmode:whitelist"}],
+ [{text:"管理关键词",callback_data:"adm:keywords"},{text:"添加域名规则",callback_data:"adm:domain_add"}],
+ [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
+ [{text:"返回主菜单",callback_data:"adm:menu"}]
+ ];
+ return await tgCall(env,"sendMessage",{chat_id:chatId,text:"⚙️ 过滤与验证设置\\n\\n请选择要调整的项目：",reply_markup:{inline_keyboard:rows}});
+}
+
 async function showKeywordMenu(chatId,env){const a=await getKeywordList(env);return await tgCall(env,"sendMessage",{chat_id:chatId,text:"📝 关键词列表\n\n"+(a.length?a.map((w,i)=>(i+1)+". "+w).join("\n"):"暂无关键词"),reply_markup:{inline_keyboard:[[{text:"添加关键词",callback_data:"adm:keyword_add"},{text:"删除关键词",callback_data:"adm:keyword_remove"}],[{text:"返回设置",callback_data:"adm:settings"}]]}});}
 async function showAdminStats(chatId,env){const u=await env.TOPIC_MAP.list({prefix:"user:",limit:1000}),v=await env.TOPIC_MAP.list({prefix:"verified:",limit:1000}),b=await env.TOPIC_MAP.list({prefix:"banned:",limit:1000}),l=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:1000});let t=0;for(const x of v.keys)if(await env.TOPIC_MAP.get(x.name)==="trusted")t++;await tgCall(env,"sendMessage",{chat_id:chatId,text:["📊 机器人统计","用户记录："+u.keys.length+(u.list_complete?"":"+"),"验证记录："+v.keys.length+(v.list_complete?"":"+"),"永久信任："+t,"封禁记录："+b.keys.length+(b.list_complete?"":"+"),"近30天日志："+l.keys.length+(l.list_complete?"":"+")].join(String.fromCharCode(10))});}
 async function sendAdminDocument(chatId,env,filename,content,caption){const f=new FormData();f.append("chat_id",String(chatId));f.append("caption",caption||"");f.append("document",new Blob([content],{type:"text/csv;charset=utf-8"}),filename);const base=(env.API_BASE||"https://api.telegram.org").replace("http://","https://");const r=await fetch(base+"/bot"+env.BOT_TOKEN+"/sendDocument",{method:"POST",body:f});return await r.json();}
@@ -504,16 +520,16 @@ async function exportAdminUsers(chatId,env){const rows=[["telegram_uid","topic_t
 async function inspectIncomingMessage(msg,userId,env){const s=await getAdminSettings(env),text=(msg.text||"")+" "+(msg.caption||""),matches=[];if(s.keywordEnabled)for(const w of await getKeywordList(env))if(w&&text.toLowerCase().includes(w.toLowerCase()))matches.push("关键词:"+w);if(s.linkMode!=="off"){const urls=text.split(/\s+/).filter(x=>x.startsWith("http://")||x.startsWith("https://")||x.startsWith("www.")),domains=urls.map(x=>{try{return new URL(x.startsWith("www.")?"https://"+x:x).hostname.toLowerCase().replace(/^www\./,"");}catch{return"";}}).filter(Boolean),rules=await safeGetJSON(env,s.linkMode==="blacklist"?"filter:link_blacklist":"filter:link_whitelist",[]);if(s.linkMode==="all"&&domains.length)matches.push("外部链接");if(s.linkMode==="blacklist"&&domains.some(d=>rules.some(r=>d===r||d.endsWith("."+r))))matches.push("黑名单域名");if(s.linkMode==="whitelist"&&domains.some(d=>!rules.some(r=>d===r||d.endsWith("."+r))))matches.push("非白名单域名");}return{matches:[...new Set(matches)],action:s.violationAction};}
 
 async function sendPrivateAdminHelp(chatId, env) {
- const text="🤖 小鹿包机器人管理面板\n\n请选择要执行的管理操作：";
+ const text="🤖 小鹿包机器人管理面板\\n\\n请选择管理分类，按钮会显示当前状态或进入对应功能：";
  const reply_markup={inline_keyboard:[
- [{text:"👤 查询用户",callback_data:"adm:info"},{text:"🔄 重置验证",callback_data:"adm:verifyreset"}],
+ [{text:"👤 用户查询",callback_data:"adm:info"},{text:"🔄 重置验证",callback_data:"adm:verifyreset"}],
  [{text:"🌟 永久信任",callback_data:"adm:trust"},{text:"🚫 封禁用户",callback_data:"adm:ban"}],
- [{text:"✅ 解除封禁",callback_data:"adm:unban"}],
- [{text:"⚙️ 过滤与验证设置",callback_data:"adm:settings"}],
+ [{text:"✅ 解除封禁",callback_data:"adm:unban"},{text:"⚙️ 验证与过滤",callback_data:"adm:settings"}],
  [{text:"📊 运行统计",callback_data:"adm:stats"},{text:"📤 导出用户",callback_data:"adm:export"}],
- [{text:"📜 管理员日志",callback_data:"adm:logs"}],
- [{text:"🧹 全局清理",callback_data:"adm:cleanup"},{text:"🔄 刷新菜单",callback_data:"adm:menu"}]
- ]};return await tgCall(env,"sendMessage",{chat_id:chatId,text,reply_markup});
+ [{text:"📜 管理员日志",callback_data:"adm:logs"},{text:"🧹 全局清理",callback_data:"adm:cleanup"}],
+ [{text:"🔄 刷新面板",callback_data:"adm:menu"}]
+ ]};
+ return await tgCall(env,"sendMessage",{chat_id:chatId,text,reply_markup});
 }
 
 async function handlePrivateAdminCommand(msg, env, ctx) {
