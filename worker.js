@@ -358,25 +358,6 @@ function shuffleArray(arr) {
 }
 
 // 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
-function generateImageQuestion(imageBaseUrl) {
- const base=String(imageBaseUrl||"").replace(/\/+$/,"");
- if(!/^https:\/\//i.test(base)) throw new Error("VERIFY_IMAGE_BASE_URL must be an HTTPS URL");
- const pools = {
-  food: [["苹果","food/apple-001.svg"],["香蕉","food/banana-001.svg"],["披萨","food/pizza-001.svg"],["胡萝卜","food/carrot-001.svg"],["面包","food/bread-001.svg"],["草莓","food/strawberry-001.svg"],["葡萄","food/grapes-001.svg"],["西瓜","food/watermelon-001.svg"],["鸡蛋","food/egg-001.svg"],["西兰花","food/broccoli-001.svg"],["橙子","food/orange-001.svg"],["樱桃","food/cherries-001.svg"],["菠萝","food/pineapple-001.svg"],["玉米","food/corn-001.svg"],["牛油果","food/avocado-001.svg"],["甜甜圈","food/donut-001.svg"],["奶酪","food/cheese-001.svg"],["鱼","food/fish-001.svg"]],
-  objects: [["手表","objects/watch-001.svg"],["手机","objects/phone-001.svg"],["背包","objects/backpack-001.svg"],["相机","objects/camera-001.svg"],["书本","objects/book-001.svg"],["耳机","objects/headphones-001.svg"],["水杯","objects/mug-001.svg"],["键盘","objects/keyboard-001.svg"],["眼镜","objects/glasses-001.svg"],["雨伞","objects/umbrella-001.svg"],["台灯","objects/lamp-001.svg"],["鞋子","objects/shoes-001.svg"],["钱包","objects/wallet-001.svg"],["钥匙","objects/key-001.svg"],["椅子","objects/chair-001.svg"],["笔记本电脑","objects/laptop-001.svg"],["牙刷","objects/toothbrush-001.svg"],["足球","objects/ball-001.svg"]],
-  animals: [["猫","animals/cat-001.svg"],["狗","animals/dog-001.svg"],["兔子","animals/rabbit-001.svg"],["熊猫","animals/panda-001.svg"],["狐狸","animals/fox-001.svg"],["狮子","animals/lion-001.svg"],["大象","animals/elephant-001.svg"],["长颈鹿","animals/giraffe-001.svg"],["乌龟","animals/turtle-001.svg"],["海豚","animals/dolphin-001.svg"],["企鹅","animals/penguin-001.svg"],["猫头鹰","animals/owl-001.svg"]],
-  vehicles: [["汽车","vehicles/car-001.svg"],["公交车","vehicles/bus-001.svg"],["卡车","vehicles/truck-001.svg"],["自行车","vehicles/bicycle-001.svg"],["摩托车","vehicles/motorcycle-001.svg"],["火车","vehicles/train-001.svg"],["飞机","vehicles/airplane-001.svg"],["直升机","vehicles/helicopter-001.svg"],["帆船","vehicles/boat-001.svg"],["拖拉机","vehicles/tractor-001.svg"],["消防车","vehicles/fire-engine-001.svg"],["救护车","vehicles/ambulance-001.svg"]],
-  furniture: [["沙发","furniture/sofa-001.svg"],["床","furniture/bed-001.svg"],["桌子","furniture/table-001.svg"],["衣柜","furniture/wardrobe-001.svg"],["书架","furniture/bookshelf-001.svg"],["办公桌","furniture/desk-001.svg"],["凳子","furniture/stool-001.svg"],["镜子","furniture/mirror-001.svg"],["抽屉柜","furniture/drawer-001.svg"],["落地灯","furniture/floor-lamp-001.svg"],["浴缸","furniture/bathtub-001.svg"],["冰箱","furniture/refrigerator-001.svg"]]
- };
- const names = {food:"食物",objects:"日常物品",animals:"动物",vehicles:"交通工具",furniture:"家具"};
- const categories = Object.keys(pools);
- const target = categories[secureRandomInt(0,categories.length)];
- const good = shuffleArray(pools[target].slice()).slice(0,4);
- const others = shuffleArray(categories.filter(k=>k!==target).reduce((all,k)=>all.concat(pools[k]),[])).slice(0,5);
- const options = shuffleArray(good.concat(others)).map(x=>({image:base+"/"+x[1],key:x[1],type:categories.find(k=>pools[k].some(item=>item[1]===x[1]))}));
- return {question:"请点击所有属于"+names[target]+"的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?i:-1).filter(i=>i>=0)};
-}
-
 function generateMathQuestion(mode = "complex") {
     let expression, answer;
     if (mode === "simple") {
@@ -439,17 +420,6 @@ export default {
     }
     if (request.method === "POST" && requestUrl.pathname === "/verify/submit") {
         return await handleWebVerification(request, normalizedEnv, ctx);
-    }
-
-    // Cloudflare Workers Static Assets：提供图片验证题库中的 SVG 图片
-    if (request.method === "GET" && requestUrl.pathname.startsWith("/assets/")) {
-        if (!normalizedEnv.ASSETS || typeof normalizedEnv.ASSETS.fetch !== "function") {
-            Logger.error("static_assets_binding_missing", new Error("ASSETS binding is unavailable"), {
-                pathname: requestUrl.pathname
-            });
-            return new Response("Static assets unavailable", { status: 503 });
-        }
-        return await normalizedEnv.ASSETS.fetch(request);
     }
 
     if (request.method !== "POST") return new Response("OK");
