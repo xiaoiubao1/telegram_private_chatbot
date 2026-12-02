@@ -359,6 +359,7 @@ async function probeForumThread(env, expectedThreadId, { userId, reason, doubleC
 }
 
 async function resetUserVerificationAndRequireReverify(env, { userId, userKey, oldThreadId, pendingMsgId, reason }) {
+    await userSessionCall(env,userId,{action:"reset"});
     // 清理旧映射与验证状态：用户需要重新做人机验证
     await env.TOPIC_MAP.delete(`verified:${userId}`);
       forgetVerified(userId);
@@ -1674,8 +1675,8 @@ async function handleCallbackQuery(query, env, ctx) {
             }
             if (action === "ban") await env.TOPIC_MAP.put("banned:" + targetId,"1");
             if (action === "unban") await env.TOPIC_MAP.delete("banned:" + targetId);
-            if (action === "trust") { await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); }
-            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); forgetVerified(targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); }
+            if (action === "trust") { await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await userSessionCall(env,targetId,{action:"trust"}); rememberVerified(targetId,"trusted"); }
+            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); forgetVerified(targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await userSessionCall(env,targetId,{action:"reset"}); }
             await writeAdminLog(env,"user_card_action",{adminId:adminId,userId:targetId,action:action});
             const statusText = action === "ban" ? "🚫 用户已封禁" : action === "unban" ? "✅ 已解除封禁" : action === "trust" ? "🌟 已设为永久信任" : action === "reset" ? "🔄 已重置验证" : "🔄 已刷新用户信息";
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:statusText,show_alert:true});
