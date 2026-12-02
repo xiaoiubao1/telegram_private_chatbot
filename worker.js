@@ -358,6 +358,16 @@ function shuffleArray(arr) {
 }
 
 // 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
+function generateImageQuestion() {
+ const foods=[{emoji:"🍎",label:"苹果"},{emoji:"🍌",label:"香蕉"},{emoji:"🍕",label:"披萨"},{emoji:"🥕",label:"胡萝卜"},{emoji:"🍞",label:"面包"},{emoji:"🍇",label:"葡萄"},{emoji:"🍓",label:"草莓"},{emoji:"🥚",label:"鸡蛋"},{emoji:"🍉",label:"西瓜"},{emoji:"🥦",label:"西兰花"}];
+ const objects=[{emoji:"⌚",label:"手表"},{emoji:"📱",label:"手机"},{emoji:"🔑",label:"钥匙"},{emoji:"🎒",label:"背包"},{emoji:"🪑",label:"椅子"},{emoji:"💡",label:"灯泡"},{emoji:"📷",label:"相机"},{emoji:"🚲",label:"自行车"},{emoji:"✂️",label:"剪刀"},{emoji:"📚",label:"书本"}];
+ const target=secureRandomInt(0,2)===0?"food":"object";
+ const good=shuffleArray((target==="food"?foods:objects).slice()).slice(0,4);
+ const other=shuffleArray((target==="food"?objects:foods).slice()).slice(0,5);
+ const options=shuffleArray(good.concat(other)).map(x=>({emoji:x.emoji,label:x.label,type:(foods.some(f=>f.emoji===x.emoji)?"food":"object")}));
+ return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?i:-1).filter(i=>i>=0)};
+}
+
 function generateMathQuestion(mode = "complex") {
     let expression, answer;
     if (mode === "simple") {
@@ -493,12 +503,12 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 
-async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:s?.verifyMode==="simple"?"simple":"complex"};}
+async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:["simple","image","complex"].includes(s?.verifyMode)?s.verifyMode:"complex"};}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
 async function showAdminSettings(chatId,env){
  const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
- const v=s.verifyMode==="simple"?"简单":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
+ const v=s.verifyMode==="simple"?"简单":s.verifyMode==="image"?"图片识别":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
  const rows=[
  [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:settings"}],
  [{text:"🚨 违规处理",callback_data:"adm:action_toggle"},{text:"当前："+a,callback_data:"adm:settings"}],
@@ -508,7 +518,8 @@ async function showAdminSettings(chatId,env){
  [{text:"黑名单模式",callback_data:"adm:linkmode:blacklist"},{text:"白名单模式",callback_data:"adm:linkmode:whitelist"}],
  [{text:"管理关键词",callback_data:"adm:keywords"},{text:"添加域名规则",callback_data:"adm:domain_add"}],
  [{text:"删除域名规则",callback_data:"adm:domain_remove"}],
- [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
+ [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：图片识别",callback_data:"adm:verify_mode:image"}],
+ [{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
  [{text:"返回主菜单",callback_data:"adm:menu"}]
  ];
  return await tgCall(env,"sendMessage",{chat_id:chatId,text:"⚙️ 过滤与验证设置\\n\\n请选择要调整的项目：",reply_markup:{inline_keyboard:rows}});
@@ -1249,12 +1260,14 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
     }
 
     const settings = await getAdminSettings(env);
-    const q = generateMathQuestion(settings.verifyMode);
-    const options = shuffleArray([...q.incorrect_answers, q.correct_answer]);
+    const imageMode = settings.verifyMode === "image";
+    const q = imageMode ? generateImageQuestion() : generateMathQuestion(settings.verifyMode);
+    const options = imageMode ? q.options : shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
         userId, question: q.question, options, verifyMode: settings.verifyMode,
-        answerIndex: options.indexOf(q.correct_answer),
+        answerIndex: imageMode ? null : options.indexOf(q.correct_answer),
+        answerIndexes: imageMode ? q.answerIndexes : null,
         pending_ids: pendingMsgId ? [pendingMsgId] : [],
         telegramUser: telegramUser || null, attempts: 0,
         createdAt: new Date().toISOString()
@@ -1521,7 +1534,7 @@ async function handleCallbackQuery(query, env, ctx) {
             const action=data.slice(4);
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             if(action==="settings"){await showAdminSettings(query.message.chat.id,env);return;}
-            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
+            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","image","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
             if(action==="keywords"){await showKeywordMenu(query.message.chat.id,env);return;}
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
