@@ -6,7 +6,10 @@
 
 - `public/assets/verify/food/`：18 张食物 SVG
 - `public/assets/verify/objects/`：18 张日常物品 SVG
-- `assets/verify/manifest.json`：36 个素材文件清单
+- `public/assets/verify/animals/`：12 张动物 SVG
+- `public/assets/verify/vehicles/`：12 张交通工具 SVG
+- `public/assets/verify/furniture/`：12 张家具 SVG
+- `assets/verify/manifest.json`：72 个素材文件清单
 
 Worker 自动使用当前 Worker 域名下的 `/assets/verify/` 路径，例如：
 
