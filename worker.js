@@ -521,7 +521,7 @@ export default {
 async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true};}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
-async function showAdminSettings(chatId,env){const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};return await tgCall(env,"sendMessage",{chat_id:chatId,text:["⚙️ 过滤设置","链接过滤："+m[s.linkMode],"违规处理："+(s.violationAction==="notify"?"通知管理员并转发标记":"拦截不转发"),"关键词过滤："+(s.keywordEnabled?"开启":"关闭")].join(String.fromCharCode(10)),reply_markup:{inline_keyboard:[[{text:"链接关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],[{text:"黑名单",callback_data:"adm:linkmode:blacklist"},{text:"白名单",callback_data:"adm:linkmode:whitelist"}],[{text:s.keywordEnabled?"关闭关键词过滤":"开启关键词过滤",callback_data:"adm:keyword_toggle"}],[{text:"管理关键词",callback_data:"adm:keywords"},{text:"切换违规处理",callback_data:"adm:action_toggle"}],[{text:"返回主菜单",callback_data:"adm:menu"}]]}});}
+async function showAdminSettings(chatId,env){const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};return await tgCall(env,"sendMessage",{chat_id:chatId,text:["⚙️ 过滤设置","链接过滤："+m[s.linkMode],"违规处理："+(s.violationAction==="notify"?"通知管理员并转发标记":"拦截不转发"),"关键词过滤："+(s.keywordEnabled?"开启":"关闭")].join(String.fromCharCode(10)),reply_markup:{inline_keyboard:[[{text:"链接关闭",callback_data:"adm:linkmode:off"},{text:"全部拦截",callback_data:"adm:linkmode:all"}],[{text:"黑名单",callback_data:"adm:linkmode:blacklist"},{text:"白名单",callback_data:"adm:linkmode:whitelist"}],[{text:s.keywordEnabled?"关闭关键词过滤":"开启关键词过滤",callback_data:"adm:keyword_toggle"}],[{text:"管理关键词",callback_data:"adm:keywords"},{text:"切换违规处理",callback_data:"adm:action_toggle"}],[{text:"添加域名规则",callback_data:"adm:domain_add"},{text:"删除域名规则",callback_data:"adm:domain_remove"}],[{text:"返回主菜单",callback_data:"adm:menu"}]]}});}
 async function showKeywordMenu(chatId,env){const a=await getKeywordList(env);return await tgCall(env,"sendMessage",{chat_id:chatId,text:"📝 关键词列表\n\n"+(a.length?a.map((w,i)=>(i+1)+". "+w).join("\n"):"暂无关键词"),reply_markup:{inline_keyboard:[[{text:"添加关键词",callback_data:"adm:keyword_add"},{text:"删除关键词",callback_data:"adm:keyword_remove"}],[{text:"返回设置",callback_data:"adm:settings"}]]}});}
 async function showAdminStats(chatId,env){const u=await env.TOPIC_MAP.list({prefix:"user:",limit:1000}),v=await env.TOPIC_MAP.list({prefix:"verified:",limit:1000}),b=await env.TOPIC_MAP.list({prefix:"banned:",limit:1000}),l=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:1000});let t=0;for(const x of v.keys)if(await env.TOPIC_MAP.get(x.name)==="trusted")t++;await tgCall(env,"sendMessage",{chat_id:chatId,text:["📊 机器人统计","用户记录："+u.keys.length+(u.list_complete?"":"+"),"验证记录："+v.keys.length+(v.list_complete?"":"+"),"永久信任："+t,"封禁记录："+b.keys.length+(b.list_complete?"":"+"),"近30天日志："+l.keys.length+(l.list_complete?"":"+")].join(String.fromCharCode(10))});}
 async function sendAdminDocument(chatId,env,filename,content,caption){const f=new FormData();f.append("chat_id",String(chatId));f.append("caption",caption||"");f.append("document",new Blob([content],{type:"text/csv;charset=utf-8"}),filename);const base=(env.API_BASE||"https://api.telegram.org").replace("http://","https://");const r=await fetch(base+"/bot"+env.BOT_TOKEN+"/sendDocument",{method:"POST",body:f});return await r.json();}
@@ -559,6 +559,20 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
 
     if (!text.startsWith("/")) {
         const pending=await env.TOPIC_MAP.get("admin_action:"+msg.from.id);
+        if(pending==="domain_add"||pending==="domain_remove"){
+            let domain=text.trim().toLowerCase();
+            domain=domain.replace("https://","").replace("http://","");
+            if(domain.startsWith("www."))domain=domain.slice(4);
+            domain=domain.split(/[\/:?#\s]/)[0];
+            if(!domain||!domain.includes(".")||domain.length>253){await tgCall(env,"sendMessage",{chat_id:chatId,text:"域名格式无效，例如 example.com。"});return true;}
+            const settings=await getAdminSettings(env),key=settings.linkMode==="blacklist"?"filter:link_blacklist":"filter:link_whitelist";
+            const rules=await safeGetJSON(env,key,[]);
+            if(pending==="domain_add"){if(!rules.includes(domain))rules.push(domain);}else{const index=rules.indexOf(domain);if(index>=0)rules.splice(index,1);}
+            await env.TOPIC_MAP.put(key,JSON.stringify(rules.slice(0,500)));
+            await env.TOPIC_MAP.delete("admin_action:"+msg.from.id);
+            await writeAdminLog(env,pending,{adminId:msg.from.id,domain,mode:settings.linkMode});
+            await showAdminSettings(chatId,env);return true;
+        }
         if(pending==="keyword_add"||pending==="keyword_remove"){
             const word=text.trim().slice(0,50),words=await getKeywordList(env);
             if(!word||word.startsWith("/")){await tgCall(env,"sendMessage",{chat_id:chatId,text:"请输入有效关键词。"});return true;}
@@ -1406,6 +1420,7 @@ async function handleCallbackQuery(query, env, ctx) {
             if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const s=await getAdminSettings(env);s.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env);return;}
             if(action==="keyword_toggle"||action==="action_toggle"){const s=await getAdminSettings(env);if(action==="keyword_toggle")s.keywordEnabled=!s.keywordEnabled;else s.violationAction=s.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,action,{adminId,settings:s});await showAdminSettings(query.message.chat.id,env);return;}
             if(action==="keyword_add"||action==="keyword_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:action==="keyword_add"?"请发送要添加的关键词。":"请发送要删除的关键词。"});return;}
+            if(action==="domain_add"||action==="domain_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"请发送域名，例如 example.com（不要带协议）。"});return;}
             if (action === "menu") {
                 await sendPrivateAdminHelp(query.message.chat.id, env);
                 return;
