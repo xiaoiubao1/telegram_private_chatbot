@@ -1279,7 +1279,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
     const existing = await env.TOPIC_MAP.get(`user_challenge:${userId}`);
     if (existing) {
         const state = await safeGetJSON(env, `webchal:${existing}`, null);
-        if (state && String(state.userId) === String(userId)) {
+        if (state && String(state.userId) === String(userId) && state.verifyMode !== "image") {
             if (pendingMsgId) {
                 const ids = Array.isArray(state.pending_ids) ? state.pending_ids.slice() : [];
                 if (!ids.includes(pendingMsgId)) ids.push(pendingMsgId);
@@ -1289,6 +1289,8 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
             await env.TOPIC_MAP.put(`webchal:${existing}`, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
             return;
         }
+        // 清理旧版图片验证挑战，重新生成数学验证题
+        await env.TOPIC_MAP.delete(`webchal:${existing}`);
         await env.TOPIC_MAP.delete(`user_challenge:${userId}`);
     }
 
