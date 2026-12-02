@@ -894,9 +894,12 @@ async function handleAdminReply(msg, env, ctx) {
           const probe = await tgCall(env, "sendMessage", {
               chat_id: env.SUPERGROUP_ID,
               message_thread_id: Number(panelThreadId),
-              text: "📌 管理面板已存在，请进入“机器人管理”话题。"
+              text: "📌 管理面板已存在。"
           });
-          if (probe.ok) return;
+          if (probe.ok) {
+              await sendAdminHelp(env, Number(panelThreadId));
+              return;
+          }
           await env.TOPIC_MAP.delete("admin_panel_thread");
       }
       const created = await tgCall(env, "createForumTopic", {
