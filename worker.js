@@ -356,6 +356,54 @@ function shuffleArray(arr) {
     return array;
 }
 
+// 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
+function generateMathQuestion() {
+    let expression;
+    let answer;
+
+    const a = secureRandomInt(3, 16);
+    const b = secureRandomInt(2, 13);
+    const c = secureRandomInt(2, 11);
+    const d = secureRandomInt(2, 10);
+
+    switch (secureRandomInt(0, 4)) {
+        case 0:
+            // 先乘除后加减
+            expression = `${a} + ${b} × ${c} - ${d}`;
+            answer = a + b * c - d;
+            break;
+        case 1:
+            // 括号优先
+            expression = `(${a} + ${b}) × ${c} - ${d}`;
+            answer = (a + b) * c - d;
+            break;
+        case 2:
+            expression = `${a} × ${b} + ${c} × ${d}`;
+            answer = a * b + c * d;
+            break;
+        default:
+            expression = `(${a} + ${b}) × (${c} - ${d})`;
+            answer = (a + b) * (c - d);
+            break;
+    }
+
+    const offsets = shuffleArray([-9, -5, -2, -1, 1, 2, 5, 9]);
+    const wrong = [];
+    for (const offset of offsets) {
+        const candidate = answer + offset;
+        if (candidate > 0 && candidate !== answer && !wrong.includes(candidate)) {
+            wrong.push(candidate);
+        }
+        if (wrong.length === 3) break;
+    }
+
+    return {
+        question: `请计算：${expression} = ?`,
+        correct_answer: String(answer),
+        incorrect_answers: wrong.map(String)
+    };
+}
+
 // 速率限制检查
 async function checkRateLimit(userId, env, action = 'message', limit = 20, window = 60) {
     const key = `ratelimit:${action}:${userId}`;
@@ -850,7 +898,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
         return;
     }
 
-    const q = LOCAL_QUESTIONS[secureRandomInt(0, LOCAL_QUESTIONS.length)];
+    const q = generateMathQuestion();
     const options = shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
