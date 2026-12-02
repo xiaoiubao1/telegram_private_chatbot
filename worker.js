@@ -894,8 +894,8 @@ async function handleWebVerification(request, env, ctx) {
         return new Response(JSON.stringify({ ok: false, error: "请求格式错误" }), { status: 400, headers });
     }
     const token = String(body?.token || "");
-    const answer = Number(body?.answer);
-    if (!/^[a-z0-9]{32}$/.test(token) || !Number.isInteger(answer)) {
+    const answer = body?.answer;
+    if (!/^[a-z0-9]{32}$/.test(token) || typeof answer !== "number" || !Number.isInteger(answer)) {
         return new Response(JSON.stringify({ ok: false, error: "验证请求无效" }), { status: 400, headers });
     }
     if (await env.TOPIC_MAP.get(`webused:${token}`)) {
