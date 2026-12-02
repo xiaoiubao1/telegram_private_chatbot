@@ -517,9 +517,123 @@ export default {
 
 // ---------------- 核心业务逻辑 ----------------
 
+async function sendPrivateAdminHelp(chatId, env) {
+    const text = [
+        "🤖 小鹿包机器人私聊管理面板", "",
+        "请使用以下指令（将 UID 替换为目标用户的 Telegram 数字 ID）：",
+        "/info UID - 查看用户信息",
+        "/verifyreset UID - 清除验证状态，下次发消息需重新验证",
+        "/trust UID - 设置永久信任",
+        "/ban UID - 封禁用户",
+        "/unban UID - 解封用户",
+        "/cleanup - 全局清理已删除的话题",
+        "/admin - 显示本帮助", "",
+        "安全提示：仅配置在 ADMIN_IDS 中的管理员可以使用这些指令。"
+    ].join(String.fromCharCode(10));
+    return await tgCall(env, "sendMessage", { chat_id: chatId, text });
+}
+
+async function handlePrivateAdminCommand(msg, env, ctx) {
+    const chatId = msg.chat.id;
+    const text = (msg.text || "").trim();
+    const parts = text.split(/\\s+/);
+    const command = (parts[0] || "").split("@")[0].toLowerCase();
+    const targetText = parts[1] || "";
+
+    if (command === "/admin" || command === "/start") {
+        await sendPrivateAdminHelp(chatId, env);
+        return true;
+    }
+
+    if (command === "/cleanup") {
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: "🧹 已启动全局清理，结果会发送到管理群的 General 话题。" });
+        ctx.waitUntil(handleCleanupCommand(undefined, env));
+        return true;
+    }
+
+    const targetId = /^\\d{5,15}$/.test(targetText) ? Number(targetText) : null;
+    if (!targetId || !Number.isSafeInteger(targetId)) {
+        await tgCall(env, "sendMessage", {
+            chat_id: chatId,
+            text: "⚠️ 请提供有效的 Telegram 用户数字 ID。发送 /admin 查看用法。"
+        });
+        return true;
+    }
+
+    const userKey = `user:${targetId}`;
+    const userRec = await safeGetJSON(env, userKey, null);
+
+    if (command === "/info") {
+        const verifyStatus = await env.TOPIC_MAP.get(`verified:${targetId}`);
+        const banStatus = await env.TOPIC_MAP.get(`banned:${targetId}`);
+        const audit = await safeGetJSON(env, `verify_audit:${targetId}`, null);
+        const auditText = audit
+            ? `\\n最近验证 IP: ${audit.ip || "未知"}\\n验证地区: ${[audit.country, audit.region, audit.city].filter(Boolean).join(" / ") || "未知"}\\nASN: ${audit.asn || "未知"}\\n验证时间: ${audit.verifiedAt || "未知"}`
+            : "";
+        const info = [
+            "👤 用户信息",
+            `UID: ${targetId}`,
+            `话题: ${userRec?.title || "尚未创建"}`,
+            `Topic ID: ${userRec?.thread_id || "无"}`,
+            `验证状态: ${verifyStatus ? (verifyStatus === "trusted" ? "🌟 永久信任" : "✅ 已验证") : "❌ 未验证"}`,
+            `封禁状态: ${banStatus ? "🚫 已封禁" : "✅ 正常"}`
+        ].join(String.fromCharCode(10)) + auditText;
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: info });
+        return true;
+    }
+
+    if (command === "/verifyreset") {
+        await env.TOPIC_MAP.delete(`verified:${targetId}`);
+        await env.TOPIC_MAP.delete(`last_activity:${targetId}`);
+        await env.TOPIC_MAP.delete(`needs_verify:${targetId}`);
+        await tgCall(env, "sendMessage", {
+            chat_id: chatId,
+            text: `✅ 已清除用户 ${targetId} 的验证状态。该用户下次发送消息时需要重新完成验证。`
+        });
+        Logger.info("admin_private_reset_user_verification", { adminId: msg.from.id, userId: targetId });
+        return true;
+    }
+
+    if (command === "/trust") {
+        await env.TOPIC_MAP.put(`verified:${targetId}`, "trusted");
+        await env.TOPIC_MAP.delete(`needs_verify:${targetId}`);
+        await env.TOPIC_MAP.delete(`last_activity:${targetId}`);
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: `🌟 已将用户 ${targetId} 设置为永久信任。` });
+        Logger.info("admin_private_trust_user", { adminId: msg.from.id, userId: targetId });
+        return true;
+    }
+
+    if (command === "/ban") {
+        await env.TOPIC_MAP.put(`banned:${targetId}`, "1");
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: `🚫 已封禁用户 ${targetId}。` });
+        Logger.info("admin_private_ban_user", { adminId: msg.from.id, userId: targetId });
+        return true;
+    }
+
+    if (command === "/unban") {
+        await env.TOPIC_MAP.delete(`banned:${targetId}`);
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: `✅ 已解除用户 ${targetId} 的封禁。` });
+        Logger.info("admin_private_unban_user", { adminId: msg.from.id, userId: targetId });
+        return true;
+    }
+
+    if (command.startsWith("/")) {
+        await tgCall(env, "sendMessage", { chat_id: chatId, text: "ℹ️ 未知管理指令。发送 /admin 查看可用指令。" });
+        return true;
+    }
+
+    return false;
+}
+
 async function handlePrivateMessage(msg, env, ctx) {
   const userId = msg.chat.id;
   const key = `user:${userId}`;
+
+  // 管理员私聊管理入口：只接受 allowlist / 群管理员身份校验通过的 Telegram 用户
+  if (msg.from?.id && await isAdminUser(env, msg.from.id)) {
+      const handled = await handlePrivateAdminCommand(msg, env, ctx);
+      if (handled) return;
+  }
 
   // 速率限制检查
   const rateLimit = await checkRateLimit(userId, env, 'message', CONFIG.RATE_LIMIT_MESSAGE, CONFIG.RATE_LIMIT_WINDOW);
