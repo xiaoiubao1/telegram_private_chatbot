@@ -1245,7 +1245,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
     const verifyUrl = `${env.PUBLIC_BASE_URL}/verify?t=${encodeURIComponent(token)}`;
     await tgCall(env, "sendMessage", {
         chat_id: userId,
-        text: "🛡️ 请打开下方网页完成安全验证。验证通过后即可继续发送消息。\n\n验证过程会收集访问 IP、浏览器信息、大致网络地区，以及 WebRTC 候选地址和国内域名解析连通性等网络诊断信息，用于反垃圾和安全审计，仅管理员可查看；DNS 对照测试不等同于确认系统 DNS 泄漏。",
+        text: "🛡️ 请打开下方网页完成安全验证。验证通过后即可继续发送消息。\n\n",
         reply_markup: { inline_keyboard: [[{ text: "🌐 打开网页验证", url: verifyUrl }]] }
     });
     Logger.info('web_verification_sent', { userId, pendingCount: state.pending_ids.length });
