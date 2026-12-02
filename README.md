@@ -164,7 +164,7 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 
 图片识别模式使用随 Worker 一起部署的静态 SVG 图片，不需要 R2、独立图片域名或额外计费订阅。
 
-1. 仓库中的图片位于 `public/assets/verify/`，包含 10 张食物和 10 张日常物品图片。
+1. 仓库中的图片位于 `public/assets/verify/`，包含 18 张食物和 18 张日常物品图片，共 36 张。
 2. 根目录 `wrangler.jsonc` 已配置 `main: ./worker.js` 和 `assets.directory: ./public`。
 3. Worker 会自动从自身域名的 `/assets/verify/` 路径加载图片，无需添加 `VERIFY_IMAGE_BASE_URL` 环境变量。
 4. 推荐通过 Cloudflare Workers Git 集成部署本仓库；也可在仓库根目录使用 `npx wrangler deploy`。
