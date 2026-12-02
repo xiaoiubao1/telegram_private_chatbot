@@ -160,18 +160,6 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 
 ---
 
-### 图片识别验证素材：Workers Static Assets
-
-图片识别模式使用随 Worker 一起部署的静态 SVG 图片，不需要 R2、独立图片域名或额外计费订阅。
-
-1. 仓库中的图片位于 `public/assets/verify/`，包含食物、日常物品、动物、交通工具和家具五类图片，共 72 张。
-2. 根目录 `wrangler.toml` 已配置 `main = "worker.js"`、`[[kv_namespaces]]`（TOPIC_MAP）和 `[assets] directory = "./public"`。
-3. Worker 会自动从自身域名的 `/assets/verify/` 路径加载图片，无需添加 `VERIFY_IMAGE_BASE_URL` 环境变量。
-4. 推荐通过 Cloudflare Workers Git 集成部署本仓库；也可在仓库根目录使用 `npx wrangler deploy`。
-5. 部署后测试 `https://你的-worker域名/assets/verify/food/apple-001.svg` 和 `https://你的-worker域名/assets/verify/objects/watch-001.svg`，确认图片能正常显示，再启用「验证：图片识别」。
-
-注意：仅在 Dashboard 代码编辑器里粘贴 `worker.js` 不会上传 `public/` 目录中的静态文件。若当前使用手动粘贴部署，请改用 Git 集成或 Wrangler CLI。详细步骤见 [Workers 静态图片部署说明](assets/verify/README.md)。
-
 ### 最后一步：激活 Webhook (至关重要)
 
 无论使用哪种部署方式，最后都需要手动告诉 Telegram 你的 Worker 地址。请在浏览器中**严格按顺序**访问以下 URL：
