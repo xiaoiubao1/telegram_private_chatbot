@@ -160,6 +160,18 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 
 ---
 
+### 图片识别验证素材：Cloudflare R2
+
+图片识别模式使用你自己的 R2 自定义域名提供静态 WebP 图片，不再依赖第三方图片服务。
+
+1. 创建 R2 bucket，并为 bucket 绑定自己的图片域名（例如 `img.example.com`）。
+2. 按 `assets/verify/manifest.json` 中的对象键上传图片。完整上传要求见 [R2 图片素材说明](assets/verify/README.md)。
+3. Worker → Settings → Variables 中新增 `VERIFY_IMAGE_BASE_URL`，设置为图片域名加素材根路径，例如 `https://img.example.com/verify`。
+4. 确保 R2 对象键与 URL 路径一致，例如 `food/apple-001.webp` 对应 `https://img.example.com/verify/food/apple-001.webp`。
+5. 浏览器分别打开一张食物和一张物品图片，确认能正常显示后，再在管理员面板启用「验证：图片识别」。
+
+当前仓库提供 20 个图片对象键（10 种食物、10 种日常物品），不包含图片二进制文件；需要上传自己拥有版权或已获授权的照片。推荐 WebP、480×360、单张不超过 150 KB。未配置 `VERIFY_IMAGE_BASE_URL` 或未上传对应图片时，图片验证无法正常运行，请先完成素材上传与连通性测试。
+
 ### 最后一步：激活 Webhook (至关重要)
 
 无论使用哪种部署方式，最后都需要手动告诉 Telegram 你的 Worker 地址。请在浏览器中**严格按顺序**访问以下 URL：
