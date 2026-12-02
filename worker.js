@@ -5,6 +5,7 @@ const CONFIG = {
     VERIFY_ID_LENGTH: 12,
     VERIFY_EXPIRE_SECONDS: 300,         // 5分钟
     VERIFIED_EXPIRE_SECONDS: 2592000,   // 30天
+    INACTIVITY_REVERIFY_SECONDS: 86400, // 连续24小时无消息后重新验证
     MEDIA_GROUP_EXPIRE_SECONDS: 60,
     MEDIA_GROUP_DELAY_MS: 3000,         // 3秒（从2秒增加）
     PENDING_MAX_MESSAGES: 10,           // 验证期间最多暂存的消息数
@@ -547,6 +548,29 @@ async function handlePrivateMessage(msg, env, ctx) {
     return;
   }
 
+  // 永久信任用户不受24小时闲置验证限制；普通已验证用户按最后发言时间判断。
+  if (verified !== "trusted") {
+    const activityKey = `last_activity:${userId}`;
+    const lastActivity = Number(await env.TOPIC_MAP.get(activityKey) || "0");
+    const now = Date.now();
+
+    // 兼容升级前已验证的用户：首次遇到旧数据时从现在开始计算24小时。
+    if (lastActivity > 0 && now - lastActivity >= CONFIG.INACTIVITY_REVERIFY_SECONDS * 1000) {
+      await env.TOPIC_MAP.delete(`verified:${userId}`);
+      await env.TOPIC_MAP.delete(activityKey);
+      Logger.info("verification_required_after_inactivity", {
+        userId,
+        inactiveSeconds: Math.floor((now - lastActivity) / 1000)
+      });
+      await sendVerificationChallenge(userId, env, msg.message_id, msg.from);
+      return;
+    }
+
+    await env.TOPIC_MAP.put(activityKey, String(now), {
+      expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS
+    });
+  }
+
   // 已验证用户再次发消息时，先补偿此前未成功送达的暂存消息
   await replayPendingMessages(userId, msg.from, env, ctx);
   await forwardToTopic(msg, userId, key, env, ctx);
@@ -893,9 +917,17 @@ async function handleAdminReply(msg, env, ctx) {
       return;
   }
 
-  if (text === "/reset") {
+  if (text === "/reset" || text === "/verifyreset") {
       await env.TOPIC_MAP.delete(`verified:${userId}`);
-      await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, message_thread_id: threadId, text: "🔄 **验证重置**", parse_mode: "Markdown" });
+      await env.TOPIC_MAP.delete(`last_activity:${userId}`);
+      await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
+      await tgCall(env, "sendMessage", {
+          chat_id: env.SUPERGROUP_ID,
+          message_thread_id: threadId,
+          text: "🔄 **验证已清除**\n该用户下次发送消息时必须重新完成网页人机验证。\n指令：/verifyreset",
+          parse_mode: "Markdown"
+      });
+      Logger.info("admin_reset_user_verification", { adminId: senderId, userId });
       return;
   }
 
@@ -1082,6 +1114,7 @@ async function handleWebVerification(request, env, ctx) {
     }
 
     await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+    await env.TOPIC_MAP.put(`last_activity:${userId}`, String(Date.now()), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
     await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
     await env.TOPIC_MAP.delete(`webchal:${token}`);
     await env.TOPIC_MAP.delete(`user_challenge:${userId}`);
@@ -1187,6 +1220,7 @@ async function handleCallbackQuery(query, env, ctx) {
 
             // 30天有效期 - 使用配置常量
             await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+            await env.TOPIC_MAP.put(`last_activity:${userId}`, String(Date.now()), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
             await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
 
             // 【修复 #1】清理所有相关挑战
