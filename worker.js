@@ -524,12 +524,25 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 
-async function getAdminSettings(env){const s=await safeGetJSON(env,"admin_settings",null);return{linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",violationAction:s?.violationAction==="delete"?"delete":"notify",keywordEnabled:s?.keywordEnabled===true,verifyMode:["simple","image","complex"].includes(s?.verifyMode)?s.verifyMode:"complex"};}
+async function getAdminSettings(env){
+ const s=await safeGetJSON(env,"admin_settings",null);
+ const verifyMode=s?.verifyMode==="simple"?"simple":"complex";
+ // 旧版图片验证设置自动迁移为复杂数学验证
+ if(s?.verifyMode==="image"){
+  await env.TOPIC_MAP.put("admin_settings",JSON.stringify({...s,verifyMode:"complex"}));
+ }
+ return{
+  linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",
+  violationAction:s?.violationAction==="delete"?"delete":"notify",
+  keywordEnabled:s?.keywordEnabled===true,
+  verifyMode
+ };
+}
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
 async function showAdminSettings(chatId,env,messageId=null){
  const s=await getAdminSettings(env),m={off:"关闭",all:"全部拦截",blacklist:"黑名单",whitelist:"白名单"};
- const v=s.verifyMode==="simple"?"简单":s.verifyMode==="image"?"图片识别":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
+ const v=s.verifyMode==="simple"?"简单":"复杂",a=s.violationAction==="notify"?"通知":"拦截";
  const rows=[
  [{text:"🔗 链接过滤",callback_data:"adm:linkmode:off"},{text:"当前："+m[s.linkMode],callback_data:"adm:settings"}],
  [{text:"🚨 违规处理",callback_data:"adm:action_toggle"},{text:"当前："+a,callback_data:"adm:settings"}],
@@ -539,8 +552,7 @@ async function showAdminSettings(chatId,env,messageId=null){
  [{text:"黑名单模式",callback_data:"adm:linkmode:blacklist"},{text:"白名单模式",callback_data:"adm:linkmode:whitelist"}],
  [{text:"管理关键词",callback_data:"adm:keywords"},{text:"添加域名规则",callback_data:"adm:domain_add"}],
  [{text:"删除域名规则",callback_data:"adm:domain_remove"}],
- [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：图片识别",callback_data:"adm:verify_mode:image"}],
- [{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
+ [{text:"验证：简单",callback_data:"adm:verify_mode:simple"},{text:"验证：复杂",callback_data:"adm:verify_mode:complex"}],
  [{text:"返回主菜单",callback_data:"adm:menu"}]
  ];
  const payload={chat_id:chatId,text:"⚙️ 过滤与验证设置\\n\\n请选择要调整的项目：",reply_markup:{inline_keyboard:rows}};
@@ -1287,15 +1299,13 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
     }
 
     const settings = await getAdminSettings(env);
-    const imageMode = settings.verifyMode === "image";
-    const imageBase = env.PUBLIC_BASE_URL + "/assets/verify";
-    const q = imageMode ? generateImageQuestion(imageBase) : generateMathQuestion(settings.verifyMode);
-    const options = imageMode ? q.options : shuffleArray([...q.incorrect_answers, q.correct_answer]);
+    const q = generateMathQuestion(settings.verifyMode);
+    const options = shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
     const state = {
         userId, question: q.question, options, verifyMode: settings.verifyMode,
-        answerIndex: imageMode ? null : options.indexOf(q.correct_answer),
-        answerIndexes: imageMode ? q.answerIndexes : null,
+        answerIndex: options.indexOf(q.correct_answer),
+        answerIndexes: null,
         pending_ids: pendingMsgId ? [pendingMsgId] : [],
         telegramUser: telegramUser || null, attempts: 0,
         createdAt: new Date().toISOString()
@@ -1567,7 +1577,26 @@ async function handleCallbackQuery(query, env, ctx) {
             const action=data.slice(4);
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             if(action==="settings"){await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
-            if(action.startsWith("verify_mode:")){const mode=action.split(":")[1];if(!["simple","image","complex"].includes(mode))return;const s=await getAdminSettings(env);s.verifyMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(s));await writeAdminLog(env,"verification_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
+            if(action==="verify_mode:simple"||action==="verify_mode:complex"){
+                const mode=action==="verify_mode:simple"?"simple":"complex";
+                const current=await getAdminSettings(env);
+                const next={...current,verifyMode:mode};
+                await env.TOPIC_MAP.put("admin_settings",JSON.stringify(next));
+                const saved=await safeGetJSON(env,"admin_settings",null);
+                if(!saved||saved.verifyMode!==mode){
+                    Logger.error("verification_mode_save_failed",new Error("KV read-after-write mismatch"),{adminId,mode,savedMode:saved?.verifyMode});
+                    await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"保存失败，请稍后重试",show_alert:true});
+                    return;
+                }
+                await writeAdminLog(env,"verification_mode_changed",{adminId,mode});
+                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:mode==="simple"?"已切换为简单验证":"已切换为复杂验证"});
+                const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id);
+                if(!refreshed?.ok && refreshed?.description!=="Bad Request: message is not modified"){
+                    Logger.error("verification_menu_refresh_failed",refreshed?.description||"unknown",{adminId,mode,messageId:query.message.message_id});
+                    await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"验证模式已保存为："+(mode==="simple"?"简单":"复杂")+"。请重新打开设置菜单查看。"});
+                }
+                return;
+            }
             if(action==="keywords"){await showKeywordMenu(query.message.chat.id,env);return;}
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
