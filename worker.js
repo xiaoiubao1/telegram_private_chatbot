@@ -1508,9 +1508,29 @@ async function handleCallbackQuery(query, env, ctx) {
             const parts = data.split(":");
             const action = parts[1];
             const targetId = Number(parts[2]);
-            const mappedUser = threadId ? await env.TOPIC_MAP.get("thread:" + threadId) : null;
-            if (!Number.isSafeInteger(targetId) || Number(mappedUser) !== targetId || ["ban","unban","trust","reset","refresh"].indexOf(action) < 0) {
-                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"⛔ 用户话题不匹配",show_alert:true});
+            if (!Number.isSafeInteger(targetId) || ["ban","unban","trust","reset","refresh"].indexOf(action) < 0) {
+                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"⛔ 操作数据无效，请刷新用户信息卡",show_alert:true});
+                return;
+            }
+
+            // 先检查 thread->user 反向映射；旧数据缺失时，以 user 记录中的 thread_id 校验并修复映射。
+            let mappedUser = threadId ? await env.TOPIC_MAP.get("thread:" + threadId) : null;
+            if (Number(mappedUser) !== targetId && threadId) {
+                const userRec = await safeGetJSON(env,"user:" + targetId,null);
+                if (userRec && Number(userRec.thread_id) === Number(threadId)) {
+                    mappedUser = String(targetId);
+                    await env.TOPIC_MAP.put("thread:" + threadId,mappedUser);
+                    Logger.warn("user_topic_reverse_mapping_repaired",{targetId,threadId});
+                }
+            }
+            if (!threadId || Number(mappedUser) !== targetId) {
+                Logger.warn("user_topic_callback_mismatch",{
+                    targetId,
+                    threadId:threadId || null,
+                    mappedUser:mappedUser || null,
+                    callbackData:data
+                });
+                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"⛔ 用户话题映射异常，请刷新用户信息卡",show_alert:true});
                 return;
             }
             if (action === "ban") await env.TOPIC_MAP.put("banned:" + targetId,"1");
