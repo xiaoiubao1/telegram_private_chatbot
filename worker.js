@@ -443,6 +443,9 @@ export default {
     if (request.method === "GET" && requestUrl.pathname === "/verify") {
         return await renderVerificationPage(requestUrl.searchParams.get("t"), normalizedEnv);
     }
+    if (request.method === "POST" && requestUrl.pathname === "/verify/network") {
+        return await handleNetworkCheck(request, normalizedEnv);
+    }
     if (request.method === "POST" && requestUrl.pathname === "/verify/submit") {
         return await handleWebVerification(request, normalizedEnv, ctx);
     }
@@ -1265,7 +1268,14 @@ async function renderVerificationPage(token, env) {
     const options = state.options.map((v, i) => `<button type="button" class="choice" data-index="${i}">${htmlEscape(v)}</button>`).join("");
     const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>安全验证</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#f3f6fb;color:#172033;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:20px}.card{width:min(100%,440px);background:#fff;border:1px solid #e4e9f1;border-radius:20px;padding:28px;box-shadow:0 12px 36px #1d355710}h1{font-size:23px;margin:0 0 8px}.sub{color:#667085;font-size:14px;line-height:1.6;margin:0 0 22px}.question{font-size:18px;font-weight:650;margin:18px 0}.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}.choice{border:1px solid #d8deea;background:#fff;border-radius:12px;padding:14px 10px;font-size:15px;cursor:pointer;color:#172033}.choice:hover{border-color:#3478f6;background:#f5f8ff}.choice:disabled{opacity:.6;cursor:wait}.notice{font-size:12px;line-height:1.6;color:#667085;background:#f7f8fa;padding:12px;border-radius:10px;margin-top:20px}#status{margin-top:16px;font-size:14px;min-height:22px;color:#475467}</style></head><body><main class="card"><h1>🛡️ 人机安全验证</h1><p class="sub">请回答下面的问题，以确认你是真实用户。</p><div class="question">${htmlEscape(state.question)}</div><div class="choices">${options}</div><div id="status" role="status"></div></main>
-<script>const token=${JSON.stringify(token)};const statusEl=document.getElementById('status');document.querySelectorAll('.choice').forEach(button=>button.addEventListener('click',async()=>{document.querySelectorAll('.choice').forEach(b=>b.disabled=true);statusEl.textContent='正在验证…';try{const response=await fetch('/verify/submit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token,answer:Number(button.dataset.index)})});const result=await response.json();if(response.ok&&result.ok){
+<script>
+(()=>{const token=\${JSON.stringify(token)};const domains=["baidu.com","qq.com","taobao.com","jd.com","163.com","bilibili.com","weixin.qq.com"];const timeout=ms=>new Promise((_,reject)=>setTimeout(()=>reject(new Error("timeout")),ms));const unique=a=>[...new Set(a)];
+async function webrtc(){const result={supported:typeof RTCPeerConnection!=="undefined",publicIps:[],localIps:[],candidateTypes:[],completed:false};if(!result.supported)return result;let pc;try{pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});pc.createDataChannel("probe");pc.onicecandidate=e=>{if(!e.candidate){result.completed=true;return;}const s=e.candidate.candidate||"";const m=s.match(/(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{3,}/g)||[];const ip=m.find(x=>x.includes(".")||x.includes(":"));const type=(s.match(/ typ (host|srflx|relay|prflx)/)||[])[1];if(type)result.candidateTypes.push(type);if(ip){if(/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)||/^(fc|fd|fe80)/i.test(ip))result.localIps.push(ip);else if(type==="srflx")result.publicIps.push(ip);}};await pc.setLocalDescription(await pc.createOffer());await Promise.race([new Promise(resolve=>{pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==="complete"){result.completed=true;resolve();}};}),timeout(4500).catch(()=>{})]);}catch(e){}finally{if(pc)pc.close();}result.publicIps=unique(result.publicIps).slice(0,8);result.localIps=unique(result.localIps).slice(0,8);result.candidateTypes=unique(result.candidateTypes);return result;}
+async function doh(base,domain){try{const r=await Promise.race([fetch(base+encodeURIComponent(domain)+"&type=A",{headers:{accept:"application/dns-json"},cache:"no-store",mode:"cors"}),timeout(4500)]);if(!r.ok)return[];const j=await r.json();return(j.Answer||[]).filter(x=>x.type===1).map(x=>x.data).slice(0,4);}catch(e){return[];}}
+async function browserProbe(domain){const start=performance.now();try{await Promise.race([fetch("https://"+domain+"/",{mode:"no-cors",cache:"no-store",credentials:"omit"}),timeout(3500)]);return Math.round(performance.now()-start);}catch(e){return null;}}
+(async()=>{const [rtc,checks]=await Promise.all([webrtc(),Promise.all(domains.map(async domain=>{const [alidns,dnspub,ms]=await Promise.all([doh("https://dns.alidns.com/resolve?name=",domain),doh("https://doh.pub/dns-query?name=",domain),browserProbe(domain)]);return{domain,alidns,dnspub,ms};}))]);try{await fetch("/verify/network",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token,report:{webrtc:rtc,domains:checks}}),keepalive:true});}catch(e){}})();})();
+</script>
+<script>const token=\${JSON.stringify(token)};const statusEl=document.getElementById('status');document.querySelectorAll('.choice').forEach(button=>button.addEventListener('click',async()=>{document.querySelectorAll('.choice').forEach(b=>b.disabled=true);statusEl.textContent='正在验证…';try{const response=await fetch('/verify/submit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token,answer:Number(button.dataset.index)})});const result=await response.json();if(response.ok&&result.ok){
   const card=document.querySelector('.card');
   card.innerHTML='';
   const icon=document.createElement('div');icon.textContent='✓';icon.setAttribute('aria-hidden','true');
@@ -1281,8 +1291,49 @@ async function renderVerificationPage(token, env) {
     return new Response(page, { headers: {
         "content-type": "text/html; charset=utf-8", "cache-control": "no-store, max-age=0",
         "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://dns.alidns.com https://doh.pub stun:; base-uri 'none'; frame-ancestors 'none'"
     }});
+}
+
+function formatNetworkCheckReport(report) {
+    if (!report) return ["", "🌐 网络检测：未收到浏览器检测结果"];
+    const w = report.webrtc || {};
+    const lines = ["", "🌐 <b>浏览器网络检测（辅助信息）</b>"];
+    lines.push("WebRTC: " + (w.supported ? "支持" : "不支持/不可用") + "；ICE 收集：" + (w.completed ? "完成" : "未完成"));
+    lines.push("WebRTC 公网候选 IP: " + (w.publicIps?.length ? w.publicIps.map(htmlEscape).join(", ") : "未发现"));
+    lines.push("WebRTC 局域网候选 IP: " + (w.localIps?.length ? w.localIps.map(htmlEscape).join(", ") : "未发现（浏览器可能隐藏）"));
+    lines.push("候选类型: " + (w.candidateTypes?.length ? w.candidateTypes.map(htmlEscape).join(", ") : "无"));
+    lines.push("国内域名 DoH 解析对照（阿里 DNS / DNSPod）：");
+    for (const d of (report.domains || []).slice(0, 10)) lines.push(htmlEscape(d.domain) + "：阿里 " + (d.alidns?.length ? d.alidns.map(htmlEscape).join(", ") : "失败") + "；DNSPod " + (d.dnspub?.length ? d.dnspub.map(htmlEscape).join(", ") : "失败") + "；浏览器请求 " + (d.ms == null ? "未完成" : d.ms + " ms"));
+    lines.push("⚠️ 注意：DoH 对照和域名访问测试不能单独证明用户系统 DNS 泄漏；需专用权威 DNS 测试域名才能确认递归 DNS 出口。");
+    return lines;
+}
+async function handleNetworkCheck(request, env) {
+    const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+    let body; try { body = await request.json(); } catch { return new Response(JSON.stringify({ ok: false }), { status: 400, headers }); }
+    const token = String(body?.token || "");
+    if (!/^[a-z0-9]{32}$/.test(token)) return new Response(JSON.stringify({ ok: false }), { status: 400, headers });
+    const state = await safeGetJSON(env, "webchal:" + token, null);
+    if (!state || state.userId == null || await env.TOPIC_MAP.get("webused:" + token)) return new Response(JSON.stringify({ ok: false }), { status: 410, headers });
+    const input = body?.report && typeof body.report === "object" ? body.report : {};
+    const ips = Array.isArray(input.webrtc?.publicIps) ? input.webrtc.publicIps : [];
+    const localIps = Array.isArray(input.webrtc?.localIps) ? input.webrtc.localIps : [];
+    const candidates = Array.isArray(input.webrtc?.candidateTypes) ? input.webrtc.candidateTypes : [];
+    const domains = Array.isArray(input.domains) ? input.domains : [];
+    const clean = { collectedAt: new Date().toISOString(), webrtc: {
+        supported: Boolean(input.webrtc?.supported),
+        publicIps: [...new Set(ips.filter(v => typeof v === "string").map(v => v.slice(0, 64)))].slice(0, 8),
+        localIps: [...new Set(localIps.filter(v => typeof v === "string").map(v => v.slice(0, 64)))].slice(0, 8),
+        candidateTypes: [...new Set(candidates.filter(v => ["host", "srflx", "relay", "prflx"].includes(v)))].slice(0, 4),
+        completed: Boolean(input.webrtc?.completed)
+    }, domains: domains.filter(x => x && typeof x.domain === "string").slice(0, 10).map(x => ({
+        domain: x.domain.slice(0, 80),
+        alidns: Array.isArray(x.alidns) ? x.alidns.filter(v => typeof v === "string").slice(0, 4) : [],
+        dnspub: Array.isArray(x.dnspub) ? x.dnspub.filter(v => typeof v === "string").slice(0, 4) : [],
+        ms: Number.isFinite(x.ms) ? Math.max(0, Math.min(30000, Math.round(x.ms))) : null
+    })) };
+    await env.TOPIC_MAP.put("netcheck:" + token, JSON.stringify(clean), { expirationTtl: 600 });
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 }
 
 async function handleWebVerification(request, env, ctx) {
@@ -1326,6 +1377,7 @@ async function handleWebVerification(request, env, ctx) {
         colo: cf.colo || "未知", userAgent: request.headers.get("User-Agent") || "不可用",
         language: request.headers.get("Accept-Language") || "不可用", verifiedAt: new Date().toISOString()
     };
+    const networkCheck = await safeGetJSON(env, "netcheck:" + token, null);
     const userId = state.userId;
     const pendingIds = Array.isArray(state.pending_ids)
         ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES)
@@ -1362,7 +1414,8 @@ async function handleWebVerification(request, env, ctx) {
         `网络: ASN ${htmlEscape(audit.asn)} · ${htmlEscape(audit.asOrganization)}`,
         `时区: ${htmlEscape(audit.timezone)} · Cloudflare 节点: ${htmlEscape(audit.colo)}`,
         `语言: ${htmlEscape(audit.language)}`, `浏览器/设备: <code>${htmlEscape(audit.userAgent)}</code>`,
-        `时间: ${htmlEscape(audit.verifiedAt)}`
+        `时间: ${htmlEscape(audit.verifiedAt)}`,
+        ...formatNetworkCheckReport(networkCheck)
     ].join("\n");
     await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, text: report, parse_mode: "HTML", disable_web_page_preview: true });
     await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
