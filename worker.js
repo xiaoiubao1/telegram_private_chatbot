@@ -371,7 +371,7 @@ function generateImageQuestion(imageBaseUrl) {
  const good=shuffleArray((target==="food"?foods:objects).slice()).slice(0,4);
  const other=shuffleArray((target==="food"?objects:foods).slice()).slice(0,5);
  const options=shuffleArray(good.concat(other)).map(x=>({image:base+"/"+x.key,key:x.key,type:foods.some(f=>f.key===x.key)?"food":"object"}));
- return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?-1===i?-1:i:-1).filter(i=>i>=0)};
+ return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?i:-1).filter(i=>i>=0)};
 }
 
 function generateMathQuestion(mode = "complex") {
