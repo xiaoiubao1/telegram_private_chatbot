@@ -1063,6 +1063,24 @@ async function handleWebVerification(request, env, ctx) {
         language: request.headers.get("Accept-Language") || "不可用", verifiedAt: new Date().toISOString()
     };
     const userId = state.userId;
+    const pendingIds = Array.isArray(state.pending_ids)
+        ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES)
+        : [];
+
+    // 必须先持久化待回放消息，再删除挑战数据，避免后续 Telegram API 异常造成消息线索丢失。
+    if (pendingIds.length > 0) {
+        const pendingKey = `pending:${userId}`;
+        const previous = await safeGetJSON(env, pendingKey, null);
+        const mergedIds = [...new Set([
+            ...(Array.isArray(previous?.ids) ? previous.ids : []),
+            ...pendingIds
+        ])].slice(-CONFIG.PENDING_MAX_MESSAGES);
+        await env.TOPIC_MAP.put(pendingKey, JSON.stringify({
+            ids: mergedIds,
+            telegramUser: state.telegramUser || previous?.telegramUser || null
+        }), { expirationTtl: 86400 });
+    }
+
     await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
     await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
     await env.TOPIC_MAP.delete(`webchal:${token}`);
@@ -1083,23 +1101,6 @@ async function handleWebVerification(request, env, ctx) {
     ].join("\n");
     await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, text: report, parse_mode: "HTML", disable_web_page_preview: true });
     await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
-
-    const pendingIds = Array.isArray(state.pending_ids)
-        ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES)
-        : [];
-    if (pendingIds.length > 0) {
-        // 先持久化待发送列表，再清理验证挑战，确保后续失败仍可重试。
-        const pendingKey = `pending:${userId}`;
-        const previous = await safeGetJSON(env, pendingKey, null);
-        const mergedIds = [...new Set([
-            ...(Array.isArray(previous?.ids) ? previous.ids : []),
-            ...pendingIds
-        ])].slice(-CONFIG.PENDING_MAX_MESSAGES);
-        await env.TOPIC_MAP.put(pendingKey, JSON.stringify({
-            ids: mergedIds,
-            telegramUser: state.telegramUser || previous?.telegramUser || null
-        }), { expirationTtl: 86400 });
-    }
 
     const replay = await replayPendingMessages(userId, state.telegramUser, env, ctx);
     if (replay.forwarded) {
