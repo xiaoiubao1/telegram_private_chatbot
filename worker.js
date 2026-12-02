@@ -382,8 +382,8 @@ function generateMathQuestion() {
             answer = a * b + c * d;
             break;
         default:
-            expression = `(${a} + ${b}) × (${c} - ${d})`;
-            answer = (a + b) * (c - d);
+            expression = `(${a} + ${b}) × (${c} + ${d})`;
+            answer = (a + b) * (c + d);
             break;
     }
 
