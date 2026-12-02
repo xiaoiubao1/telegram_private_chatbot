@@ -362,10 +362,10 @@ function generateImageQuestion(imageBaseUrl) {
  const base=String(imageBaseUrl||"").replace(/\/+$/,"");
  if(!/^https:\/\//i.test(base)) throw new Error("VERIFY_IMAGE_BASE_URL must be an HTTPS URL");
  const foods=[
-  {label:"苹果",key:"food/apple-001.webp"},{label:"香蕉",key:"food/banana-001.webp"},{label:"披萨",key:"food/pizza-001.webp"},{label:"胡萝卜",key:"food/carrot-001.webp"},{label:"面包",key:"food/bread-001.webp"},{label:"草莓",key:"food/strawberry-001.webp"},{label:"葡萄",key:"food/grapes-001.webp"},{label:"西瓜",key:"food/watermelon-001.webp"},{label:"鸡蛋",key:"food/egg-001.webp"},{label:"西兰花",key:"food/broccoli-001.webp"}
+  {label:"苹果",key:"food/apple-001.svg"},{label:"香蕉",key:"food/banana-001.svg"},{label:"披萨",key:"food/pizza-001.svg"},{label:"胡萝卜",key:"food/carrot-001.svg"},{label:"面包",key:"food/bread-001.svg"},{label:"草莓",key:"food/strawberry-001.svg"},{label:"葡萄",key:"food/grapes-001.svg"},{label:"西瓜",key:"food/watermelon-001.svg"},{label:"鸡蛋",key:"food/egg-001.svg"},{label:"西兰花",key:"food/broccoli-001.svg"}
  ];
  const objects=[
-  {label:"手表",key:"objects/watch-001.webp"},{label:"手机",key:"objects/phone-001.webp"},{label:"背包",key:"objects/backpack-001.webp"},{label:"相机",key:"objects/camera-001.webp"},{label:"书本",key:"objects/book-001.webp"},{label:"耳机",key:"objects/headphones-001.webp"},{label:"水杯",key:"objects/mug-001.webp"},{label:"键盘",key:"objects/keyboard-001.webp"},{label:"眼镜",key:"objects/glasses-001.webp"},{label:"雨伞",key:"objects/umbrella-001.webp"}
+  {label:"手表",key:"objects/watch-001.svg"},{label:"手机",key:"objects/phone-001.svg"},{label:"背包",key:"objects/backpack-001.svg"},{label:"相机",key:"objects/camera-001.svg"},{label:"书本",key:"objects/book-001.svg"},{label:"耳机",key:"objects/headphones-001.svg"},{label:"水杯",key:"objects/mug-001.svg"},{label:"键盘",key:"objects/keyboard-001.svg"},{label:"眼镜",key:"objects/glasses-001.svg"},{label:"雨伞",key:"objects/umbrella-001.svg"}
  ];
  const target=secureRandomInt(0,2)===0?"food":"object";
  const good=shuffleArray((target==="food"?foods:objects).slice()).slice(0,4);
@@ -1267,7 +1267,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, telegramUser
 
     const settings = await getAdminSettings(env);
     const imageMode = settings.verifyMode === "image";
-    const imageBase = env.VERIFY_IMAGE_BASE_URL || (env.PUBLIC_BASE_URL + "/assets/verify");
+    const imageBase = env.PUBLIC_BASE_URL + "/assets/verify";
     const q = imageMode ? generateImageQuestion(imageBase) : generateMathQuestion(settings.verifyMode);
     const options = imageMode ? q.options : shuffleArray([...q.incorrect_answers, q.correct_answer]);
     const token = secureRandomId(32);
