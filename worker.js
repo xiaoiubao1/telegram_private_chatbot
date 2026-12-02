@@ -894,19 +894,19 @@ async function handleAdminReply(msg, env, ctx) {
   // --- 指令区域 ---
 
   if (text === "/help") {
-      const helpText = "📖 **管理员指令帮助**\\n\\n" +
-          "💬 **对话管理**\\n" +
-          "/close - 关闭当前用户对话\\n" +
-          "/open - 重新开启当前用户对话\\n\\n" +
-          "🛡️ **验证管理**\\n" +
-          "/trust - 将当前用户设为永久信任\\n" +
-          "/reset 或 /verifyreset - 清除验证状态，下次发消息需重新验证\\n\\n" +
-          "👤 **用户管理**\\n" +
-          "/ban - 封禁当前用户\\n" +
-          "/unban - 解封当前用户\\n" +
-          "/info - 查看当前用户信息\\n\\n" +
-          "🧹 **系统管理**\\n" +
-          "/cleanup - 扫描并清理已删除话题的用户数据\\n" +
+      const helpText = "📖 **管理员指令帮助**\n\n" +
+          "💬 **对话管理**\n" +
+          "/close - 关闭当前用户对话\n" +
+          "/open - 重新开启当前用户对话\n\n" +
+          "🛡️ **验证管理**\n" +
+          "/trust - 将当前用户设为永久信任\n" +
+          "/reset 或 /verifyreset - 清除验证状态，下次发消息需重新验证\n\n" +
+          "👤 **用户管理**\n" +
+          "/ban - 封禁当前用户\n" +
+          "/unban - 解封当前用户\n" +
+          "/info - 查看当前用户信息\n\n" +
+          "🧹 **系统管理**\n" +
+          "/cleanup - 扫描并清理已删除话题的用户数据\n" +
           "/help - 显示本帮助";
       await tgCall(env, "sendMessage", {
           chat_id: env.SUPERGROUP_ID,
