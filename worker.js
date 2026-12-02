@@ -359,12 +359,26 @@ function shuffleArray(arr) {
 
 // 生成多步骤数字验证题：随机括号、乘法和加减混合，确保结果为正整数
 function generateImageQuestion() {
- const foods=[{emoji:"🍎",label:"苹果"},{emoji:"🍌",label:"香蕉"},{emoji:"🍕",label:"披萨"},{emoji:"🥕",label:"胡萝卜"},{emoji:"🍞",label:"面包"},{emoji:"🍇",label:"葡萄"},{emoji:"🍓",label:"草莓"},{emoji:"🥚",label:"鸡蛋"},{emoji:"🍉",label:"西瓜"},{emoji:"🥦",label:"西兰花"}];
- const objects=[{emoji:"⌚",label:"手表"},{emoji:"📱",label:"手机"},{emoji:"🔑",label:"钥匙"},{emoji:"🎒",label:"背包"},{emoji:"🪑",label:"椅子"},{emoji:"💡",label:"灯泡"},{emoji:"📷",label:"相机"},{emoji:"🚲",label:"自行车"},{emoji:"✂️",label:"剪刀"},{emoji:"📚",label:"书本"}];
+ const foods=[
+  {label:"苹果",image:"https://images.unsplash.com/photo-1560806887-1e4cd0b6cbd6?w=480&h=360&fit=crop"},
+  {label:"香蕉",image:"https://images.unsplash.com/photo-1571771894821-ce9b6c11b08e?w=480&h=360&fit=crop"},
+  {label:"披萨",image:"https://images.unsplash.com/photo-1513104890138-7c749659a591?w=480&h=360&fit=crop"},
+  {label:"胡萝卜",image:"https://images.unsplash.com/photo-1445282768818-728615cc910a?w=480&h=360&fit=crop"},
+  {label:"面包",image:"https://images.unsplash.com/photo-1509440159596-0249088772ff?w=480&h=360&fit=crop"},
+  {label:"草莓",image:"https://images.unsplash.com/photo-1464965911861-746a04b4bca6?w=480&h=360&fit=crop"}
+ ];
+ const objects=[
+  {label:"手表",image:"https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=480&h=360&fit=crop"},
+  {label:"手机",image:"https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=480&h=360&fit=crop"},
+  {label:"背包",image:"https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=480&h=360&fit=crop"},
+  {label:"相机",image:"https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=480&h=360&fit=crop"},
+  {label:"书本",image:"https://images.unsplash.com/photo-1544947950-fa07a98d237f?w=480&h=360&fit=crop"},
+  {label:"耳机",image:"https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=480&h=360&fit=crop"}
+ ];
  const target=secureRandomInt(0,2)===0?"food":"object";
  const good=shuffleArray((target==="food"?foods:objects).slice()).slice(0,4);
  const other=shuffleArray((target==="food"?objects:foods).slice()).slice(0,5);
- const options=shuffleArray(good.concat(other)).map(x=>({emoji:x.emoji,label:x.label,type:(foods.some(f=>f.emoji===x.emoji)?"food":"object")}));
+ const options=shuffleArray(good.concat(other)).map(x=>({image:x.image,label:x.label,type:(foods.some(f=>f.image===x.image)?"food":"object")}));
  return {question:target==="food"?"请点击所有属于食物的图片":"请点击所有属于日常物品的图片",options:options,answerIndexes:options.map((x,i)=>x.type===target?i:-1).filter(i=>i>=0)};
 }
 
@@ -1300,11 +1314,11 @@ async function renderVerificationPage(token, env) {
     }
     const imageMode = state.verifyMode === "image";
     const options = state.options.map((v, i) => imageMode
-        ? `<button type="button" class="choice image-choice" data-index="${i}" aria-pressed="false"><span class="tile-emoji">${htmlEscape(v.emoji)}</span><span class="tile-label">${htmlEscape(v.label)}</span></button>`
+        ? `<button type="button" class="choice image-choice" data-index="${i}" aria-pressed="false"><img class="tile-photo" src="${htmlEscape(v.image)}" alt="验证图片" loading="eager"><span class="tile-label">${htmlEscape(v.label)}</span></button>`
         : `<button type="button" class="choice" data-index="${i}">${htmlEscape(v)}</button>`).join("");
     const submitMarkup = imageMode ? `<button type="button" id="submit-image" class="submit">确认选择</button>` : "";
     const page = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>安全验证</title>
-<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#f3f6fb;color:#172033;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:20px}.card{width:min(100%,440px);background:#fff;border:1px solid #e4e9f1;border-radius:20px;padding:28px;box-shadow:0 12px 36px #1d355710}h1{font-size:23px;margin:0 0 8px}.sub{color:#667085;font-size:14px;line-height:1.6;margin:0 0 22px}.question{font-size:18px;font-weight:650;margin:18px 0}.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}.choice{border:1px solid #d8deea;background:#fff;border-radius:12px;padding:14px 10px;font-size:15px;cursor:pointer;color:#172033}.choice:hover{border-color:#3478f6;background:#f5f8ff}.choice:disabled{opacity:.6;cursor:wait}.image-choice{min-height:104px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}.tile-emoji{font-size:34px}.tile-label{font-size:13px;color:#667085}.image-choice.selected{border:2px solid #3478f6;background:#eef4ff}.submit{width:100%;margin-top:14px;border:0;border-radius:12px;padding:14px;background:#2563eb;color:#fff;font-size:16px;font-weight:650;cursor:pointer}.submit:disabled{opacity:.6}.notice{font-size:12px;line-height:1.6;color:#667085;background:#f7f8fa;padding:12px;border-radius:10px;margin-top:20px}#status{margin-top:16px;font-size:14px;min-height:22px;color:#475467}</style></head><body><main class="card"><h1>🛡️ 人机安全验证</h1><p class="sub">请回答下面的问题，以确认你是真实用户。</p><div class="question">${htmlEscape(state.question)}</div><div class="choices">${options}</div>${submitMarkup}<div id="status" role="status"></div></main>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#f3f6fb;color:#172033;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:20px}.card{width:min(100%,440px);background:#fff;border:1px solid #e4e9f1;border-radius:20px;padding:28px;box-shadow:0 12px 36px #1d355710}h1{font-size:23px;margin:0 0 8px}.sub{color:#667085;font-size:14px;line-height:1.6;margin:0 0 22px}.question{font-size:18px;font-weight:650;margin:18px 0}.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px}.choice{border:1px solid #d8deea;background:#fff;border-radius:12px;padding:14px 10px;font-size:15px;cursor:pointer;color:#172033}.choice:hover{border-color:#3478f6;background:#f5f8ff}.choice:disabled{opacity:.6;cursor:wait}.image-choice{min-height:104px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}.tile-photo{display:block;width:100%;height:104px;object-fit:cover;border-radius:8px;background:#eef1f5}.tile-label{font-size:13px;color:#667085}.image-choice.selected{border:2px solid #3478f6;background:#eef4ff}.submit{width:100%;margin-top:14px;border:0;border-radius:12px;padding:14px;background:#2563eb;color:#fff;font-size:16px;font-weight:650;cursor:pointer}.submit:disabled{opacity:.6}.notice{font-size:12px;line-height:1.6;color:#667085;background:#f7f8fa;padding:12px;border-radius:10px;margin-top:20px}#status{margin-top:16px;font-size:14px;min-height:22px;color:#475467}</style></head><body><main class="card"><h1>🛡️ 人机安全验证</h1><p class="sub">请回答下面的问题，以确认你是真实用户。</p><div class="question">${htmlEscape(state.question)}</div><div class="choices">${options}</div>${submitMarkup}<div id="status" role="status"></div></main>
 <script>
 (()=>{const token=${JSON.stringify(token)};async function webrtc(){const result={supported:typeof RTCPeerConnection!=="undefined",publicIps:[],localIps:[],candidateTypes:[],completed:false};if(!result.supported)return result;let pc;try{pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});pc.createDataChannel("probe");pc.onicecandidate=e=>{if(!e.candidate){result.completed=true;return;}const s=e.candidate.candidate||"";const m=s.match(/(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{3,}/g)||[];const ip=m.find(x=>x.includes(".")||x.includes(":"));const type=(s.match(/ typ (host|srflx|relay|prflx)/)||[])[1];if(type)result.candidateTypes.push(type);if(ip){if(/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)||/^(fc|fd|fe80)/i.test(ip))result.localIps.push(ip);else if(type==="srflx")result.publicIps.push(ip);}};await pc.setLocalDescription(await pc.createOffer());await Promise.race([new Promise(resolve=>{pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==="complete"){result.completed=true;resolve();}};}),timeout(4500).catch(()=>{})]);}catch(e){}finally{if(pc)pc.close();}result.publicIps=unique(result.publicIps).slice(0,8);result.localIps=unique(result.localIps).slice(0,8);result.candidateTypes=unique(result.candidateTypes);return result;}
 (async()=>{const rtc=await webrtc();try{await fetch("/verify/network",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token,report:{webrtc:rtc}}),keepalive:true});}catch(e){}})();})();
