@@ -515,15 +515,14 @@ async function showAdminSettings(chatId,env){
 }
 
 async function showKeywordMenu(chatId,env){
- const words=await getKeywordList(env);
- const preview=words.length?words.slice(0,15).map((w,i)=>(i+1)+". "+w).join("\n"):"暂无关键词";
- const text="📝 关键词管理\n\n当前关键词："+words.length+" 个\n"+preview+(words.length>15?"\n……":"")+"\n\n请选择操作：";
+ const words=await getKeywordList(env),nl=String.fromCharCode(10);
+ const preview=words.length?words.slice(0,15).map((w,i)=>(i+1)+". "+w).join(nl):"暂无关键词";
+ const text=["📝 关键词管理","","当前关键词："+words.length+" 个",preview+(words.length>15?nl+"……":""),"","请选择操作："].join(nl);
  return await tgCall(env,"sendMessage",{chat_id:chatId,text,reply_markup:{inline_keyboard:[
  [{text:"➕ 添加关键词",callback_data:"adm:keyword_add"},{text:"➖ 删除关键词",callback_data:"adm:keyword_remove"}],
  [{text:"🔙 返回过滤与验证",callback_data:"adm:settings"},{text:"🏠 主菜单",callback_data:"adm:menu"}]
  ]}});
 }
-
 async function showAdminStats(chatId,env){
  const u=await env.TOPIC_MAP.list({prefix:"user:",limit:1000}),v=await env.TOPIC_MAP.list({prefix:"verified:",limit:1000}),b=await env.TOPIC_MAP.list({prefix:"banned:",limit:1000}),l=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:1000});
  let trusted=0;for(const x of v.keys)if(await env.TOPIC_MAP.get(x.name)==="trusted")trusted++;
@@ -540,7 +539,8 @@ async function exportAdminUsers(chatId,env){const rows=[["telegram_uid","topic_t
 async function inspectIncomingMessage(msg,userId,env){const s=await getAdminSettings(env),text=(msg.text||"")+" "+(msg.caption||""),matches=[];if(s.keywordEnabled)for(const w of await getKeywordList(env))if(w&&text.toLowerCase().includes(w.toLowerCase()))matches.push("关键词:"+w);if(s.linkMode!=="off"){const urls=text.split(/\s+/).filter(x=>x.startsWith("http://")||x.startsWith("https://")||x.startsWith("www.")),domains=urls.map(x=>{try{return new URL(x.startsWith("www.")?"https://"+x:x).hostname.toLowerCase().replace(/^www\./,"");}catch{return"";}}).filter(Boolean),rules=await safeGetJSON(env,s.linkMode==="blacklist"?"filter:link_blacklist":"filter:link_whitelist",[]);if(s.linkMode==="all"&&domains.length)matches.push("外部链接");if(s.linkMode==="blacklist"&&domains.some(d=>rules.some(r=>d===r||d.endsWith("."+r))))matches.push("黑名单域名");if(s.linkMode==="whitelist"&&domains.some(d=>!rules.some(r=>d===r||d.endsWith("."+r))))matches.push("非白名单域名");}return{matches:[...new Set(matches)],action:s.violationAction};}
 
 async function sendPrivateAdminHelp(chatId, env) {
- const text="🤖 小鹿包机器人管理面板\\n\\n请选择管理分类，按钮会显示当前状态或进入对应功能：";
+ const nl=String.fromCharCode(10);
+ const text=["🤖 小鹿包机器人管理面板","","请选择管理分类，按钮会显示当前状态或进入对应功能："].join(nl);
  const reply_markup={inline_keyboard:[
  [{text:"👤 用户查询",callback_data:"adm:info"},{text:"🔄 重置验证",callback_data:"adm:verifyreset"}],
  [{text:"🌟 永久信任",callback_data:"adm:trust"},{text:"🚫 封禁用户",callback_data:"adm:ban"}],
