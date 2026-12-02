@@ -1360,7 +1360,8 @@ async function handleWebVerification(request, env, ctx) {
     }
     const token = String(body?.token || "");
     const answer = body?.answer;
-    if (!/^[a-z0-9]{32}$/.test(token) || typeof answer !== "number" || !Number.isInteger(answer)) {
+    const answers = body?.answers;
+    if (!/^[a-z0-9]{32}$/.test(token) || (!(typeof answer === "number" && Number.isInteger(answer)) && !(Array.isArray(answers) && answers.every(x => Number.isInteger(x))))) {
         return new Response(JSON.stringify({ ok: false, error: "验证请求无效" }), { status: 400, headers });
     }
     if (await env.TOPIC_MAP.get(`webused:${token}`)) {
@@ -1370,10 +1371,19 @@ async function handleWebVerification(request, env, ctx) {
     if (!state || !Array.isArray(state.options) || state.userId == null) {
         return new Response(JSON.stringify({ ok: false, error: "验证已过期，请返回 Telegram 重新发送消息" }), { status: 410, headers });
     }
-    if (answer < 0 || answer >= state.options.length) {
-        return new Response(JSON.stringify({ ok: false, error: "选项无效" }), { status: 400, headers });
+    let isCorrect = false;
+    if (state.verifyMode === "image") {
+        if (!Array.isArray(answers) || answers.some(x => x < 0 || x >= state.options.length) || new Set(answers).size !== answers.length) {
+            return new Response(JSON.stringify({ ok: false, error: "图片选择无效" }), { status: 400, headers });
+        }
+        const submitted = [...answers].sort((a,b)=>a-b);
+        const expected = [...(state.answerIndexes || [])].sort((a,b)=>a-b);
+        isCorrect = submitted.length === expected.length && submitted.every((v,i)=>v===expected[i]);
+    } else {
+        if (answer < 0 || answer >= state.options.length) return new Response(JSON.stringify({ok:false,error:"选项无效"}),{status:400,headers});
+        isCorrect = answer === state.answerIndex;
     }
-    if (answer !== state.answerIndex) {
+    if (!isCorrect) {
         state.attempts = (state.attempts || 0) + 1;
         if (state.attempts >= 3) {
             await env.TOPIC_MAP.delete(`webchal:${token}`);
