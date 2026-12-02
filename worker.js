@@ -1415,17 +1415,34 @@ async function handleWebVerification(request, env, ctx) {
     const tg = state.telegramUser || {};
     const tgName = [tg.first_name, tg.last_name].filter(Boolean).join(" ") || "未知";
     const report = [
-        "🛡️ <b>网页验证通过</b>", `Telegram UID: <code>${htmlEscape(userId)}</code>`,
-        `昵称: ${htmlEscape(tgName)}`, `用户名: ${tg.username ? "@" + htmlEscape(tg.username) : "无"}`,
-        `IP: <code>${htmlEscape(audit.ip)}</code>`,
-        `地区: ${htmlEscape(audit.country)} / ${htmlEscape(audit.region)} / ${htmlEscape(audit.city)}`,
-        `网络: ASN ${htmlEscape(audit.asn)} · ${htmlEscape(audit.asOrganization)}`,
-        `时区: ${htmlEscape(audit.timezone)} · Cloudflare 节点: ${htmlEscape(audit.colo)}`,
-        `语言: ${htmlEscape(audit.language)}`, `浏览器/设备: <code>${htmlEscape(audit.userAgent)}</code>`,
-        `时间: ${htmlEscape(audit.verifiedAt)}`,
+        "🛡️ <b>网页验证通过</b>",
+        "Telegram UID: <code>" + htmlEscape(userId) + "</code>",
+        "昵称: " + htmlEscape(tgName),
+        "用户名: " + (tg.username ? "@" + htmlEscape(tg.username) : "无"),
+        "验证状态: ✅ 已验证",
+        "封禁状态: " + ((await env.TOPIC_MAP.get("banned:" + userId)) ? "🚫 已封禁" : "✅ 正常"),
+        "IP: <code>" + htmlEscape(audit.ip) + "</code>",
+        "地区: " + [audit.country,audit.region,audit.city].map(htmlEscape).join(" / "),
+        "网络: ASN " + htmlEscape(audit.asn) + " · " + htmlEscape(audit.asOrganization),
+        "时区: " + htmlEscape(audit.timezone) + " · Cloudflare 节点: " + htmlEscape(audit.colo),
+        "语言: " + htmlEscape(audit.language),
+        "浏览器/设备: <code>" + htmlEscape(audit.userAgent) + "</code>",
+        "时间: " + htmlEscape(audit.verifiedAt),
         ...formatNetworkCheckReport(networkCheck)
     ].join("\n");
-    await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, text: report, parse_mode: "HTML", disable_web_page_preview: true });
+    let topicRec = await safeGetJSON(env, "user:" + userId, null);
+    if (!topicRec || !topicRec.thread_id) topicRec = await getOrCreateUserTopicRec(tg, "user:" + userId, env, userId);
+    const topicId = Number(topicRec.thread_id);
+    const bannedNow = Boolean(await env.TOPIC_MAP.get("banned:" + userId));
+    const cardButtons = [
+        [{text:"🚫 封禁用户",callback_data:"usr:ban:" + userId},{text:"✅ 解除封禁",callback_data:"usr:unban:" + userId}],
+        [{text:"🌟 永久信任",callback_data:"usr:trust:" + userId},{text:"🔄 重置验证",callback_data:"usr:reset:" + userId}],
+        [{text:"🔄 刷新用户信息",callback_data:"usr:refresh:" + userId}]
+    ];
+    if (bannedNow) cardButtons[0] = [{text:"✅ 解除封禁",callback_data:"usr:unban:" + userId},{text:"🔄 重置验证",callback_data:"usr:reset:" + userId}];
+    const cardResult = await tgCall(env, "sendMessage", {chat_id:env.SUPERGROUP_ID,message_thread_id:topicId,text:report,parse_mode:"HTML",disable_web_page_preview:true,reply_markup:{inline_keyboard:cardButtons}});
+    if (!cardResult.ok) Logger.error("verification_user_card_failed", new Error(cardResult.description || "Telegram API error"), {userId:userId,topicId:topicId});
+    else await env.TOPIC_MAP.put("user_card:" + userId, String(cardResult.result.message_id));
     await tgCall(env, "sendMessage", { chat_id: userId, text: "✅ 网页验证成功！你现在可以正常发送消息了。" });
 
     const replay = await replayPendingMessages(userId, state.telegramUser, env, ctx);
@@ -1448,6 +1465,42 @@ async function handleWebVerification(request, env, ctx) {
 async function handleCallbackQuery(query, env, ctx) {
     try {
         const data = query.data || "";
+
+        // 用户话题顶部信息卡操作：管理员身份与话题归属双重校验
+        if (data.startsWith("usr:")) {
+            const adminId = query.from && query.from.id;
+            const chat = query.message && query.message.chat;
+            const threadId = query.message && query.message.message_thread_id;
+            if (!adminId || String(chat && chat.id) !== String(env.SUPERGROUP_ID) || !(await isAdminUser(env, adminId))) {
+                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"⛔ 无权操作",show_alert:true});
+                return;
+            }
+            const parts = data.split(":");
+            const action = parts[1];
+            const targetId = Number(parts[2]);
+            const mappedUser = threadId ? await env.TOPIC_MAP.get("thread:" + threadId) : null;
+            if (!Number.isSafeInteger(targetId) || Number(mappedUser) !== targetId || ["ban","unban","trust","reset","refresh"].indexOf(action) < 0) {
+                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"⛔ 用户话题不匹配",show_alert:true});
+                return;
+            }
+            if (action === "ban") await env.TOPIC_MAP.put("banned:" + targetId,"1");
+            if (action === "unban") await env.TOPIC_MAP.delete("banned:" + targetId);
+            if (action === "trust") { await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); }
+            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); }
+            await writeAdminLog(env,"user_card_action",{adminId:adminId,userId:targetId,action:action});
+            const statusText = action === "ban" ? "🚫 用户已封禁" : action === "unban" ? "✅ 已解除封禁" : action === "trust" ? "🌟 已设为永久信任" : action === "reset" ? "🔄 已重置验证" : "🔄 已刷新用户信息";
+            await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:statusText,show_alert:true});
+            const rec = await safeGetJSON(env,"user:" + targetId,null);
+            const audit = await safeGetJSON(env,"verify_audit:" + targetId,null);
+            const banned = Boolean(await env.TOPIC_MAP.get("banned:" + targetId));
+            const verified = await env.TOPIC_MAP.get("verified:" + targetId);
+            const userTitle = rec && rec.title ? rec.title : "未知用户";
+            const infoLines = ["🛡️ <b>用户信息与安全状态</b>","Telegram UID: <code>" + targetId + "</code>","昵称/话题: " + htmlEscape(userTitle),"验证状态: " + (verified === "trusted" ? "🌟 永久信任" : verified ? "✅ 已验证" : "❌ 未验证"),"封禁状态: " + (banned ? "🚫 已封禁" : "✅ 正常"),"IP: <code>" + htmlEscape(audit && audit.ip || "未知") + "</code>","地区: " + htmlEscape(audit ? [audit.country,audit.region,audit.city].filter(Boolean).join(" / ") : "未知"),"网络: ASN " + htmlEscape(audit && audit.asn || "未知") + " · " + htmlEscape(audit && audit.asOrganization || "未知"),"时区: " + htmlEscape(audit && audit.timezone || "未知") + " · Cloudflare 节点: " + htmlEscape(audit && audit.colo || "未知"),"语言: " + htmlEscape(audit && audit.language || "未知"),"浏览器/设备: <code>" + htmlEscape(audit && audit.userAgent || "未知") + "</code>","验证时间: " + htmlEscape(audit && audit.verifiedAt || "未知")];
+            const infoText = infoLines.join("\n");
+            const buttons = [[{text:banned ? "✅ 解除封禁" : "🚫 封禁用户",callback_data:"usr:" + (banned ? "unban" : "ban") + ":" + targetId},{text:"🔄 重置验证",callback_data:"usr:reset:" + targetId}],[{text:"🌟 永久信任",callback_data:"usr:trust:" + targetId},{text:"🔄 刷新信息",callback_data:"usr:refresh:" + targetId}]];
+            await tgCall(env,"editMessageText",{chat_id:chat.id,message_id:query.message.message_id,text:infoText,parse_mode:"HTML",reply_markup:{inline_keyboard:buttons}});
+            return;
+        }
 
         // 私聊管理员可视化菜单回调：每次点击都重新校验管理员身份
         if (data.startsWith("adm:")) {
