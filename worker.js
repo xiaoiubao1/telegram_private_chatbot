@@ -513,19 +513,29 @@ export default {
 // ---------------- 核心业务逻辑 ----------------
 
 
-async function getAdminSettings(env){
- const s=await safeGetJSON(env,"admin_settings",null);
- const verifyMode=s?.verifyMode==="simple"?"simple":"complex";
- // 旧版图片验证设置自动迁移为复杂数学验证
- if(s?.verifyMode==="image"){
-  await env.TOPIC_MAP.put("admin_settings",JSON.stringify({...s,verifyMode:"complex"}));
- }
- return{
+const adminSettingsCache = new Map();
+function normalizeAdminSettings(s){
+ return {
   linkMode:["off","all","blacklist","whitelist"].includes(s?.linkMode)?s.linkMode:"off",
   violationAction:s?.violationAction==="delete"?"delete":"notify",
   keywordEnabled:s?.keywordEnabled===true,
-  verifyMode
+  verifyMode:s?.verifyMode==="simple"?"simple":"complex"
  };
+}
+async function getAdminSettings(env){
+ const cached=adminSettingsCache.get("admin_settings");
+ if(cached && cached.expiresAt>Date.now()) return {...cached.value};
+ const raw=await safeGetJSON(env,"admin_settings",null);
+ const value=normalizeAdminSettings(raw);
+ adminSettingsCache.set("admin_settings",{value,expiresAt:Date.now()+10*60*1000});
+ if(raw?.verifyMode==="image") await env.TOPIC_MAP.put("admin_settings",JSON.stringify(value));
+ return {...value};
+}
+async function saveAdminSettings(env,value){
+ const normalized=normalizeAdminSettings(value);
+ await env.TOPIC_MAP.put("admin_settings",JSON.stringify(normalized));
+ adminSettingsCache.set("admin_settings",{value:normalized,expiresAt:Date.now()+10*60*1000});
+ return {...normalized};
 }
 async function getKeywordList(env){const a=await safeGetJSON(env,"filter:keywords",[]);return Array.isArray(a)?a.filter(x=>typeof x==="string").slice(0,200):[];}
 async function writeAdminLog(env,action,data={}){await env.TOPIC_MAP.put("adminlog:"+Date.now()+":"+secureRandomId(6),JSON.stringify({at:new Date().toISOString(),action,...data}),{expirationTtl:2592000});}
@@ -1589,6 +1599,8 @@ async function handleCallbackQuery(query, env, ctx) {
                 return;
             }
 
+            // 立即确认点击，避免 Telegram 按钮一直转圈；后续操作结果通过提示消息/菜单反馈。
+            await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             const action=data.slice(4);
             if(action==="settings"){await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
             if(action==="verify_mode:simple"||action==="verify_mode:complex"){
@@ -1596,9 +1608,8 @@ async function handleCallbackQuery(query, env, ctx) {
                 const current=await getAdminSettings(env);
                 const next={...current,verifyMode:mode};
                 // KV 是最终一致性存储，不要立即 read-after-write；同一请求用 next 直接刷新界面。
-                await env.TOPIC_MAP.put("admin_settings",JSON.stringify(next));
+                await saveAdminSettings(env,next);
                 await writeAdminLog(env,"verification_mode_changed",{adminId,mode});
-                await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:mode==="simple"?"已切换为简单验证":"已切换为复杂验证"});
                 const refreshed=await showAdminSettings(query.message.chat.id,env,query.message.message_id,next);
                 if(!refreshed?.ok && refreshed?.description!=="Bad Request: message is not modified"){
                     Logger.error("verification_menu_refresh_failed",refreshed?.description||"unknown",{adminId,mode,messageId:query.message.message_id});
@@ -1610,8 +1621,8 @@ async function handleCallbackQuery(query, env, ctx) {
             if(action==="stats"){await showAdminStats(query.message.chat.id,env);return;}
             if(action==="export"){try{await exportAdminUsers(query.message.chat.id,env);}catch(e){await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"导出失败："+e.message});}return;}
             if(action==="logs"){const p=await env.TOPIC_MAP.list({prefix:"adminlog:",limit:20}),a=[];for(const x of p.keys.reverse()){const l=await safeGetJSON(env,x.name,null);if(l)a.push((l.at||"")+" | "+(l.action||"")+" | UID "+(l.userId||"-"));}await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"📜 管理员日志\n\n最近 "+a.length+" 条记录：\n"+(a.join("\n")||"暂无日志"),reply_markup:{inline_keyboard:[[{text:"🔄 刷新日志",callback_data:"adm:logs"}],[{text:"📊 返回运行统计",callback_data:"adm:stats"},{text:"🏠 主菜单",callback_data:"adm:menu"}]]}});return;}
-            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const settings=await getAdminSettings(env);settings.linkMode=mode;await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"链接过滤模式已更新"});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
-            if(action==="keyword_toggle"||action==="action_toggle"){const settings=await getAdminSettings(env);if(action==="keyword_toggle")settings.keywordEnabled=!settings.keywordEnabled;else settings.violationAction=settings.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,action,{adminId,settings});await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:"设置已更新"});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
+            if(action.startsWith("linkmode:")){const mode=action.split(":")[1];if(!["off","all","blacklist","whitelist"].includes(mode))return;const settings=await getAdminSettings(env);settings.linkMode=mode;await saveAdminSettings(env,settings);await writeAdminLog(env,"link_filter_mode_changed",{adminId,mode});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
+            if(action==="keyword_toggle"||action==="action_toggle"){const settings=await getAdminSettings(env);if(action==="keyword_toggle")settings.keywordEnabled=!settings.keywordEnabled;else settings.violationAction=settings.violationAction==="notify"?"delete":"notify";await env.TOPIC_MAP.put("admin_settings",JSON.stringify(settings));await writeAdminLog(env,action,{adminId,settings});await showAdminSettings(query.message.chat.id,env,query.message.message_id,settings);return;}
             if(action==="keyword_add"||action==="keyword_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:action==="keyword_add"?"请发送要添加的关键词。":"请发送要删除的关键词。"});return;}
             if(action==="domain_add"||action==="domain_remove"){await env.TOPIC_MAP.put("admin_action:"+adminId,action,{expirationTtl:300});await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"请发送域名，例如 example.com（不要带协议）。"});return;}
             if (action === "menu") {
@@ -1628,7 +1639,11 @@ async function handleCallbackQuery(query, env, ctx) {
             }
 
             const allowedActions = new Set(["info", "verifyreset", "trust", "ban", "unban"]);
-            if (!allowedActions.has(action)) return;
+            if (!allowedActions.has(action)) {
+                await tgCall(env,"sendMessage",{chat_id:query.message.chat.id,text:"⚠️ 未识别的设置操作："+action});
+                Logger.warn("unknown_admin_callback_action",{adminId,action});
+                return;
+            }
             await env.TOPIC_MAP.put(`admin_action:${adminId}`, action, { expirationTtl: 300 });
             const prompts = {
                 info: "👤 请发送要查询的用户 Telegram UID。",
