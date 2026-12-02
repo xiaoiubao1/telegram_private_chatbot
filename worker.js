@@ -695,8 +695,19 @@ async function handlePrivateMessage(msg, env, ctx) {
   const fr=await inspectIncomingMessage(msg,userId,env);
   if(fr.matches.length){const rec=await safeGetJSON(env,key,null);if(fr.action==="delete"){await tgCall(env,"sendMessage",{chat_id:userId,text:"⚠️ 消息命中过滤规则，未转发给管理员。"});await writeAdminLog(env,"message_filtered",{userId,matches:fr.matches});return;}const warning="⚠️ 内容过滤提醒：该用户消息命中规则（"+fr.matches.slice(0,5).join("、")+"），原消息仍会转发，请管理员留意。";await tgCall(env,"sendMessage",rec?.thread_id?{chat_id:env.SUPERGROUP_ID,message_thread_id:rec.thread_id,text:warning}:{chat_id:env.SUPERGROUP_ID,text:"UID "+userId+"："+warning});await writeAdminLog(env,"message_flagged",{userId,matches:fr.matches});}
   await replayPendingMessages(userId,msg.from,env,ctx);
-  const ok=await forwardToTopic(msg,userId,key,env,ctx);
+  let ok = false;
+  try {
+      ok = await forwardToTopic(msg,userId,key,env,ctx);
+  } catch (error) {
+      Logger.error("user_message_delivery_failed", error, { userId, messageId: msg.message_id });
+      await writeAdminLog(env,"user_message_forward_failed",{userId,messageId:msg.message_id,error:String(error?.message||error)});
+      await tgCall(env,"sendMessage",{chat_id:userId,text:"⚠️ 消息暂未送达管理员，请稍后重试。"});
+      return;
+  }
   await writeAdminLog(env,ok?"user_message_forwarded":"user_message_forward_failed",{userId,messageId:msg.message_id});
+  if (msg.media_group_id) return;
+  if (ok === true) await tgCall(env,"sendMessage",{chat_id:userId,text:"✅ 消息已送达管理员。"});
+  else await tgCall(env,"sendMessage",{chat_id:userId,text:"⚠️ 消息暂未送达管理员。可能需要重新验证，或当前对话暂不可用。"});
 }
 
 async function forwardToTopic(msg, userId, key, env, ctx, afterVerification = false) {
@@ -2087,8 +2098,16 @@ async function delaySend(env, key, ts) {
                         targetChat: rec.targetChat
                     });
                 }
+                if (rec.direction === "p2t") {
+                    const userId = await env.TOPIC_MAP.get(`thread:${rec.threadId}`);
+                    if (userId) await tgCall(env,"sendMessage",{chat_id:Number(userId),text:result.ok ? "✅ 相册消息已送达管理员。" : "⚠️ 相册消息暂未送达管理员，请稍后重试。"});
+                }
             } catch (e) {
                 Logger.error('media_group_send_exception', e, { key });
+                if (rec.direction === "p2t") {
+                    const userId = await env.TOPIC_MAP.get(`thread:${rec.threadId}`);
+                    if (userId) await tgCall(env,"sendMessage",{chat_id:Number(userId),text:"⚠️ 相册消息暂未送达管理员，请稍后重试。"});
+                }
             }
         }
 
