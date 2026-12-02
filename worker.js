@@ -27,6 +27,24 @@ const CONFIG = {
 
 // 线程健康检查缓存，减少频繁探测请求
 const threadHealthCache = new Map();
+// 验证成功后的短时实例缓存：缓解 KV 边缘缓存/最终一致性造成的紧接着发消息被误判未验证。
+const recentlyVerifiedCache = new Map();
+const RECENT_VERIFIED_CACHE_MS = 5 * 60 * 1000;
+function rememberVerified(userId, status = "1") {
+    recentlyVerifiedCache.set(String(userId), { status, expiresAt: Date.now() + RECENT_VERIFIED_CACHE_MS });
+}
+function forgetVerified(userId) {
+    recentlyVerifiedCache.delete(String(userId));
+}
+async function getVerifiedStatus(env, userId) {
+    const id = String(userId);
+    const cached = recentlyVerifiedCache.get(id);
+    if (cached && cached.expiresAt > Date.now()) return cached.status;
+    if (cached) recentlyVerifiedCache.delete(id);
+    const status = await env.TOPIC_MAP.get(`verified:${id}`);
+    if (status) rememberVerified(id, status);
+    return status;
+}
 // 同一实例内的并发保护：避免同一用户短时间内重复创建话题
 const topicCreateInFlight = new Map();
 // 管理员权限缓存（实例内）
@@ -261,6 +279,7 @@ async function probeForumThread(env, expectedThreadId, { userId, reason, doubleC
 async function resetUserVerificationAndRequireReverify(env, { userId, userKey, oldThreadId, pendingMsgId, reason }) {
     // 清理旧映射与验证状态：用户需要重新做人机验证
     await env.TOPIC_MAP.delete(`verified:${userId}`);
+      forgetVerified(userId);
     await env.TOPIC_MAP.put(`needs_verify:${userId}`, "1", { expirationTtl: CONFIG.NEEDS_REVERIFY_TTL_SECONDS });
     await env.TOPIC_MAP.delete(`retry:${userId}`);
 
@@ -647,6 +666,7 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
 
     if (command === "/verifyreset") {
         await env.TOPIC_MAP.delete(`verified:${targetId}`);
+        forgetVerified(targetId);
         await env.TOPIC_MAP.delete(`last_activity:${targetId}`);
         await env.TOPIC_MAP.delete(`needs_verify:${targetId}`);
         await tgCall(env, "sendMessage", {
@@ -659,6 +679,7 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
 
     if (command === "/trust") {
         await env.TOPIC_MAP.put(`verified:${targetId}`, "trusted");
+        rememberVerified(targetId,"trusted");
         await env.TOPIC_MAP.delete(`needs_verify:${targetId}`);
         await env.TOPIC_MAP.delete(`last_activity:${targetId}`);
         await tgCall(env, "sendMessage", { chat_id: chatId, text: `🌟 已将用户 ${targetId} 设置为永久信任。` });
@@ -716,7 +737,7 @@ async function handlePrivateMessage(msg, env, ctx) {
   const isBanned = await env.TOPIC_MAP.get(`banned:${userId}`);
   if (isBanned) return;
 
-  const verified = await env.TOPIC_MAP.get(`verified:${userId}`);
+  const verified = await getVerifiedStatus(env,userId);
 
   if (!verified) {
     const isStart = msg.text && msg.text.trim() === "/start";
@@ -1207,6 +1228,7 @@ async function handleAdminReply(msg, env, ctx) {
 
   if (text === "/trust") {
       await env.TOPIC_MAP.put(`verified:${userId}`, "trusted");
+      rememberVerified(userId,"trusted");
       await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
       await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, message_thread_id: threadId, text: "🌟 **已设置永久信任**", parse_mode: "Markdown" });
       return;
@@ -1436,6 +1458,7 @@ async function handleWebVerification(request, env, ctx) {
     }
 
     await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+    rememberVerified(userId,"1");
     await env.TOPIC_MAP.put(`last_activity:${userId}`, String(Date.now()), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
     await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
     await env.TOPIC_MAP.delete(`webchal:${token}`);
@@ -1536,7 +1559,7 @@ async function handleCallbackQuery(query, env, ctx) {
             if (action === "ban") await env.TOPIC_MAP.put("banned:" + targetId,"1");
             if (action === "unban") await env.TOPIC_MAP.delete("banned:" + targetId);
             if (action === "trust") { await env.TOPIC_MAP.put("verified:" + targetId,"trusted"); await env.TOPIC_MAP.delete("needs_verify:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); }
-            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); }
+            if (action === "reset") { await env.TOPIC_MAP.delete("verified:" + targetId); forgetVerified(targetId); await env.TOPIC_MAP.delete("last_activity:" + targetId); await env.TOPIC_MAP.delete("needs_verify:" + targetId); }
             await writeAdminLog(env,"user_card_action",{adminId:adminId,userId:targetId,action:action});
             const statusText = action === "ban" ? "🚫 用户已封禁" : action === "unban" ? "✅ 已解除封禁" : action === "trust" ? "🌟 已设为永久信任" : action === "reset" ? "🔄 已重置验证" : "🔄 已刷新用户信息";
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id,text:statusText,show_alert:true});
@@ -1686,6 +1709,7 @@ async function handleCallbackQuery(query, env, ctx) {
 
             // 30天有效期 - 使用配置常量
             await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
+            rememberVerified(userId,"1");
             await env.TOPIC_MAP.put(`last_activity:${userId}`, String(Date.now()), { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
             await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
 
