@@ -17,7 +17,7 @@ Worker 自动使用当前 Worker 域名下的 `/assets/verify/` 路径，例如�
 
 ## 部署配置
 
-仓库根目录的 `wrangler.jsonc` 已配置：
+仓库根目录的 `wrangler.toml` 已配置：
 
 - Worker 入口：`worker.js`
 - 静态资源目录：`./public`
@@ -35,7 +35,7 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-如果已有线上 Worker 名称不是 `telegram-private-chatbot`，先把 `wrangler.jsonc` 中的 `name` 改成当前 Worker 名称，避免误部署到另一个 Worker。
+如果已有线上 Worker 名称不是 `telegram-private-chatbot`，先把 `wrangler.toml` 中的 `name` 改成当前 Worker 名称，避免误部署到另一个 Worker。
 
 ## 验证图片是否上传成功
 
