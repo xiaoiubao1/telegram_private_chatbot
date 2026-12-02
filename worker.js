@@ -586,7 +586,7 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
         return true;
     }
 
-    const targetId = /^\\d{5,15}$/.test(targetText) ? Number(targetText) : null;
+    const targetId = /^\d{5,15}$/.test(targetText) ? Number(targetText) : null;
     if (!targetId || !Number.isSafeInteger(targetId)) {
         await tgCall(env, "sendMessage", {
             chat_id: chatId,
@@ -603,7 +603,7 @@ async function handlePrivateAdminCommand(msg, env, ctx) {
         const banStatus = await env.TOPIC_MAP.get(`banned:${targetId}`);
         const audit = await safeGetJSON(env, `verify_audit:${targetId}`, null);
         const auditText = audit
-            ? `\\n最近验证 IP: ${audit.ip || "未知"}\\n验证地区: ${[audit.country, audit.region, audit.city].filter(Boolean).join(" / ") || "未知"}\\nASN: ${audit.asn || "未知"}\\n验证时间: ${audit.verifiedAt || "未知"}`
+            ? `\n最近验证 IP: ${audit.ip || "未知"}\n验证地区: ${[audit.country, audit.region, audit.city].filter(Boolean).join(" / ") || "未知"}\nASN: ${audit.asn || "未知"}\n验证时间: ${audit.verifiedAt || "未知"}`
             : "";
         const info = [
             "👤 用户信息",
@@ -1490,7 +1490,7 @@ async function handleCallbackQuery(query, env, ctx) {
             };
             await tgCall(env, "sendMessage", {
                 chat_id: query.message.chat.id,
-                text: prompts[action] + "\\n\\n操作将在 5 分钟后自动取消。"
+                text: prompts[action] + "\n\n操作将在 5 分钟后自动取消。"
             });
             return;
         }
