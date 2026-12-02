@@ -440,6 +440,18 @@ export default {
     if (request.method === "POST" && requestUrl.pathname === "/verify/submit") {
         return await handleWebVerification(request, normalizedEnv, ctx);
     }
+
+    // Cloudflare Workers Static Assets：提供图片验证题库中的 SVG 图片
+    if (request.method === "GET" && requestUrl.pathname.startsWith("/assets/")) {
+        if (!normalizedEnv.ASSETS || typeof normalizedEnv.ASSETS.fetch !== "function") {
+            Logger.error("static_assets_binding_missing", new Error("ASSETS binding is unavailable"), {
+                pathname: requestUrl.pathname
+            });
+            return new Response("Static assets unavailable", { status: 503 });
+        }
+        return await normalizedEnv.ASSETS.fetch(request);
+    }
+
     if (request.method !== "POST") return new Response("OK");
 
     // 验证 Content-Type
