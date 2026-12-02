@@ -502,10 +502,10 @@ async function handlePrivateMessage(msg, env, ctx) {
   await forwardToTopic(msg, userId, key, env, ctx);
 }
 
-async function forwardToTopic(msg, userId, key, env, ctx) {
+async function forwardToTopic(msg, userId, key, env, ctx, afterVerification = false) {
     // 并发兜底：如果已被标记为需要重新验证，直接发起验证并暂停转发/建话题
     const needsVerify = await env.TOPIC_MAP.get(`needs_verify:${userId}`);
-    if (needsVerify) {
+    if (needsVerify && !afterVerification) {
         await sendVerificationChallenge(userId, env, msg.message_id || null, msg.from);
         return false;
     }
@@ -974,24 +974,28 @@ async function handleWebVerification(request, env, ctx) {
 
     const pendingIds = Array.isArray(state.pending_ids) ? state.pending_ids.slice(-CONFIG.PENDING_MAX_MESSAGES) : [];
     let forwardedCount = 0;
+    let failedCount = 0;
     for (const pendingId of pendingIds) {
         if (!pendingId) continue;
         const key = `forwarded:${userId}:${pendingId}`;
         if (await env.TOPIC_MAP.get(key)) continue;
         const fakeMsg = { message_id: pendingId, chat: { id: userId, type: "private" }, from: state.telegramUser || { id: userId, first_name: "Telegram User" } };
         try {
-            const forwarded = await forwardToTopic(fakeMsg, userId, `user:${userId}`, env, ctx);
+            const forwarded = await forwardToTopic(fakeMsg, userId, `user:${userId}`, env, ctx, true);
             if (forwarded !== true) {
                 Logger.warn("pending_message_not_forwarded", { userId, messageId: pendingId });
+                failedCount++;
                 continue;
             }
             await env.TOPIC_MAP.put(key, "1", { expirationTtl: 3600 });
             forwardedCount++;
         } catch (forwardError) {
             Logger.error("pending_message_forward_failed", forwardError, { userId, messageId: pendingId });
+            failedCount++;
         }
     }
     if (forwardedCount) await tgCall(env, "sendMessage", { chat_id: userId, text: `📩 验证期间的 ${forwardedCount} 条消息已转发。` });
+    if (failedCount) await tgCall(env, "sendMessage", { chat_id: userId, text: `⚠️ 有 ${failedCount} 条验证期间的消息暂时未能转发，请在此处重新发送这些消息。` });
     Logger.info("web_verification_passed", { userId, ip: audit.ip, country: audit.country, city: audit.city, asn: audit.asn });
     return new Response(JSON.stringify({ ok: true }), { headers });
 }
