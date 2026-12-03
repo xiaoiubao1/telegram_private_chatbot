@@ -1725,7 +1725,19 @@ async function handleCallbackQuery(query, env, ctx) {
             // 立即确认点击，避免 Telegram 按钮一直转圈；后续操作结果通过提示消息/菜单反馈。
             await tgCall(env,"answerCallbackQuery",{callback_query_id:query.id});
             const action=data.slice(4);
-            if(action==="settings"){await showAdminSettings(query.message.chat.id,env,query.message.message_id);return;}
+            if(action==="settings"){
+                const shown = await showAdminSettings(query.message.chat.id,env,query.message.message_id);
+                if (!shown?.ok) {
+                    Logger.error("admin_settings_menu_display_failed", shown?.description || "unknown", {
+                        adminId, messageId: query.message.message_id
+                    });
+                    await tgCall(env,"sendMessage",{
+                        chat_id: query.message.chat.id,
+                        text:"⚠️ 验证与过滤菜单暂时无法显示，请稍后重试。系统已记录错误。"
+                    });
+                }
+                return;
+            }
             if(action==="verify_mode:simple"||action==="verify_mode:complex"){
                 const mode=action==="verify_mode:simple"?"simple":"complex";
                 const current=await getAdminSettings(env);
@@ -1930,11 +1942,20 @@ async function handleCallbackQuery(query, env, ctx) {
             userId: query.from?.id,
             callbackData: query.data
         });
-        await tgCall(env, "answerCallbackQuery", {
-            callback_query_id: query.id,
-            text: `⚠️ 系统错误，请重试`,
-            show_alert: true
-        });
+        // 管理菜单入口已提前 answerCallbackQuery，不能再次用同一个 query 弹窗；
+        // 出错时改为发送可见消息，避免管理员点击后表现为“完全没反应”。
+        if ((query.data || "").startsWith("adm:") && query.message?.chat?.id) {
+            await tgCall(env, "sendMessage", {
+                chat_id: query.message.chat.id,
+                text: "⚠️ 管理操作执行失败，请稍后重试。错误已记录到 Worker 日志。"
+            });
+        } else {
+            await tgCall(env, "answerCallbackQuery", {
+                callback_query_id: query.id,
+                text: "⚠️ 系统错误，请重试",
+                show_alert: true
+            });
+        }
     }
 }
 
